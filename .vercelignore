@@ -5,8 +5,9 @@
 # Nie hier eintragen: index.html, sw.js, manifest.json, version.json, vercel.json, icon.svg,
 # js/, css/, icons/, img/, api/ und package.json (Abhängigkeiten der Funktionen unter api/).
 
-# Prüfskripte, die nur lokal laufen
+# Prüfskripte und Probeserver, die nur lokal laufen
 /test
+/scripts
 
 # Projekt-, Editor- und Prüf-Einstellungen
 /.claude
