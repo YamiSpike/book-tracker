@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getRedis, verifyToken, readBody, clientIp, rateLimit } from "./_lib.js";
+import { getRedis, verifyToken, pruefeSitzung, readBody, clientIp, rateLimit } from "./_lib.js";
 
 // Sammlung als Read-only-Link teilen.
 //  POST (angemeldet): Snapshot der Bücher speichern → { id }, 30 Tage gültig
@@ -45,8 +45,11 @@ export default async function handler(req, res) {
     return res.status(200).json({ books: data.books || [], owner: data.owner || "", createdAt: data.createdAt || 0 });
   }
 
-  const email = verifyToken(req);
-  if (!email) return res.status(401).json({ error: "Nicht angemeldet." });
+  if (!verifyToken(req)) return res.status(401).json({ error: "Nicht angemeldet." });
+  // Signatur allein reicht nicht: ein Token von vor einem Passwort-Reset oder für ein
+  // gelöschtes Konto darf keine Links mehr anlegen oder löschen.
+  const email = await pruefeSitzung(redis, req);
+  if (!email) return res.status(401).json({ error: "Sitzung abgelaufen. Bitte neu anmelden." });
 
   if (req.method === "POST") {
     if (!(await rateLimit(`sharepost:${email}`, 10, 3600)))
@@ -57,17 +60,21 @@ export default async function handler(req, res) {
     if (JSON.stringify(books).length > MAX_BYTES)
       return res.status(413).json({ error: "Sammlung zu groß zum Teilen." });
     // Nur unbedenkliche Felder übernehmen (keine Notizen — die sind privat)
-    const safe = books.slice(0, 1000).map((b) => ({
+    // Falsch getypte Einträge (null, Zahlen, authors als Text) führten zu 500 (Hydra 01.12.2026):
+    // Nicht-Objekte fallen weg, Listenfelder gelten nur als Array.
+    const liste = (x) => (Array.isArray(x) ? x : []);
+    const safe = books.slice(0, 1000).filter((b) => b && typeof b === "object" && !Array.isArray(b)).map((b) => ({
       id: String(b.id || "").slice(0, 60),
       title: String(b.title || "").slice(0, 200),
-      authors: (b.authors || []).slice(0, 4).map((a) => String(a).slice(0, 80)),
+      authors: liste(b.authors).slice(0, 4).map((a) => String(a).slice(0, 80)),
       cover: /^https:\/\//.test(b.cover || "") ? String(b.cover).slice(0, 300) : "",
       year: String(b.year || "").slice(0, 4),
       pages: Number(b.pages) || 0,
-      categories: (b.categories || []).slice(0, 4).map((c) => String(c).slice(0, 60)),
+      categories: liste(b.categories).slice(0, 4).map((c) => String(c).slice(0, 60)),
       status: ["read", "reading", "want"].includes(b.status) ? b.status : "read",
       rating: Math.min(5, Math.max(0, Number(b.rating) || 0)),
     }));
+    if (!safe.length) return res.status(400).json({ error: "Keine Bücher zum Teilen." });
     // Nutzername vor dem @ reicht als Anzeige — volle E-Mail nicht veröffentlichen
     const owner = email.split("@")[0];
     const id = crypto.randomBytes(8).toString("base64url");

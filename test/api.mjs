@@ -14,6 +14,10 @@ const { makeToken } = await import(BASE + 'api/_lib.js');
 
 const tokA = makeToken('anna@example.com', 0);
 const tokB = makeToken('bert@example.com', 0);
+// Die Konten müssen existieren: sync und share prüfen seit v3.14 die Sitzung gegen user:<email>
+// (ein Token ohne Konto galt vorher als gültig — Befund C). Angriffsfälle stehen in sitzung-angriff.mjs.
+for (const e of ['anna@example.com', 'bert@example.com'])
+  mock.db.set('user:' + e, { typ: 'string', val: JSON.stringify({ email: e, hash: 'x', pwdAt: 0 }) });
 
 function res() {
   const o = { code: 0, body: null };
@@ -155,7 +159,18 @@ const vorSperre = mock.log.length;
 r = res();
 await sync(req('GET', { tok: tokB }), r);
 pruefe('601. Anfrage -> 429', r.code === 429, 'war ' + r.code + ' ' + JSON.stringify(r.body));
-pruefe('429 kostet nur den Zaehler (1 Redis-Befehl)', mock.log.length - vorSperre === 1, 'Befehle: ' + (mock.log.length - vorSperre));
+// Seit v3.14: Sitzung (get user:) vor dem Zaehler (incr) — ein entwertetes Token soll
+// kein Kontingent verbrauchen. Die Sammlung selbst wird bei 429 nie gelesen.
+const sperrBefehle = mock.log.slice(vorSperre);
+// ttl: die Selbstheilung schaut nur bei einer Sperre nach, ob der Zaehler noch abläuft.
+pruefe('429 kostet nur Sitzung + Zaehler (get, incr, ttl)', sperrBefehle.join(',') === 'get,incr,ttl', 'Befehle: ' + sperrBefehle.join(','));
+// Hydra-Chaos 01.12.2026: scheiterte das expire nach dem ersten incr, sperrte der Zaehler
+// fuer immer. Jetzt bekommt ein Zaehler ohne Ablauf bei der naechsten Sperre wieder einen.
+const zaehler = [...mock.db.keys()].find((k) => k.startsWith('rl:sync:') && Number(mock.db.get(k).val) > 600); // der von Konto B
+delete mock.db.get(zaehler).ab;
+const vorHeilung = mock.log.length;
+await sync(req('GET', { tok: tokB }), res());
+pruefe('Zaehler ohne Ablauf heilt sich selbst (expire)', mock.log.slice(vorHeilung).includes('expire') && mock.db.get(zaehler).ab > Date.now(), 'Befehle: ' + mock.log.slice(vorHeilung).join(','));
 pruefe('429 nennt einen verstaendlichen Grund', /warten/i.test(String(r.body && r.body.error)), JSON.stringify(r.body));
 
 r = res();

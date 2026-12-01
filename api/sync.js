@@ -1,4 +1,4 @@
-import { getRedis, verifyPayload, readBody, rateLimit } from "./_lib.js";
+import { getRedis, verifyPayload, pruefeSitzung, readBody, rateLimit } from "./_lib.js";
 
 // Bücherdaten laden/speichern — DELTA-SYNC pro Sammlung als Redis-Hash.
 // Jede Top-Level-Sammlung (bk_*-Key bzw. bk_books_lz) liegt als eigenes Hash-Feld,
@@ -33,29 +33,35 @@ async function migrateIfLegacy(redis, key) {
   const t = await redis.type(key);
   if (t !== "string") return;
   const legacy = await redis.get(key); // Upstash liefert das Objekt zurück
-  await redis.del(key);
   if (legacy && typeof legacy === "object" && !Array.isArray(legacy) && Object.keys(legacy).length) {
-    await redis.hset(key, legacy);
+    // Erst vollständig unter einem Zwischenschlüssel aufbauen, dann in einem Schritt
+    // umbenennen. Vorher: del, dann hset — warf hset dazwischen, war die ganze
+    // Altsammlung weg (Hydra-Chaos 01.12.2026). rename ersetzt den String atomar.
+    const tmp = `${key}:migration`;
+    await redis.del(tmp);
+    await redis.hset(tmp, legacy);
+    await redis.rename(tmp, key);
+  } else {
+    await redis.del(key);
   }
 }
 
 export default async function handler(req, res) {
   const redis = getRedis();
   if (!redis) return res.status(503).json({ error: "Cloud-Sync ist noch nicht eingerichtet." });
-  const p = verifyPayload(req);
-  if (!p) return res.status(401).json({ error: "Nicht angemeldet." });
-  const email = p.email;
-  // Rate-Limit pro Konto — steht VOR den eigentlichen Redis-Zugriffen, damit ein
+  if (!verifyPayload(req)) return res.status(401).json({ error: "Nicht angemeldet." });
+  // Sitzung vor dem Rate-Limit: fehlt das Konto (gelöscht) oder wurde das Passwort
+  // seither neu gesetzt, ist das Token ungültig — und darf auch das Kontingent des
+  // Eigentümers nicht verbrauchen (sonst sperrt ein gestohlenes Alt-Token ihn aus).
+  const email = await pruefeSitzung(redis, req);
+  if (!email) return res.status(401).json({ error: "Sitzung abgelaufen. Bitte neu anmelden." });
+  // Rate-Limit pro Konto — steht VOR den Zugriffen auf die Sammlung, damit ein
   // Missbrauch nur einen billigen Zähler kostet statt hgetall der ganzen Sammlung.
   // Großzügig bemessen: cloud.js pusht höchstens alle 8 s (POLL_MS) und nur bei
   // echter Änderung, macht ~8 Anfragen/Minute je Gerät. 600 pro 5 Minuten lassen
   // damit rund 15 gleichzeitig aktive Geräte zu und deckeln eine Schleife bei 2/s.
   if (!(await rateLimit(`sync:${email}`, 600, 300)))
     return res.status(429).json({ error: "Zu viele Sync-Anfragen. Bitte kurz warten." });
-  // Revoke-Prüfung: nach einem Passwort-Reset ausgestellte Tokens haben pv >= user.pwdAt;
-  // ältere Tokens werden dadurch ungültig (Token-Diebstahl-/Reset-Schutz).
-  const user = await redis.get(`user:${email}`);
-  if (user && (user.pwdAt || 0) > (p.pv || 0)) return res.status(401).json({ error: "Sitzung abgelaufen. Bitte neu anmelden." });
 
   const app = appOf(req);
   if (!app) return res.status(400).json({ error: "Unbekannte App." });
@@ -89,6 +95,11 @@ export default async function handler(req, res) {
       for (const k of fk) if (sizeOf(fields[k]) > FIELD_MAX)
         return res.status(413).json({ error: `Sammlung „${k}" zu groß für Cloud-Sync (max. 4 MB).` });
       await migrateIfLegacy(redis, key);
+      // FIELDS_MAX gilt fürs Konto, nicht nur je Anfrage: sonst wuchs der Hash über viele
+      // Deltas unbegrenzt in der mit den Schwester-Apps geteilten DB (Hydra 01.12.2026).
+      // Bewusst grob (überschriebene Felder zählen doppelt) — die App hat rund zehn.
+      if (fk.length && (await redis.hlen(key)) + fk.length - remove.length > FIELDS_MAX)
+        return res.status(413).json({ error: "Zu viele Sammlungen für dieses Konto." });
       if (fk.length) await redis.hset(key, fields);
       if (remove.length) await redis.hdel(key, ...remove);
       return res.status(200).json({ ok: true, savedAt: Date.now(), mode: "delta" });

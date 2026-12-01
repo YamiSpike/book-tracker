@@ -14,6 +14,11 @@
   // { v, titel, punkte: [ [Icon, Überschrift, Erklärung], … ] }
   // v muss exakt dem Präfix von APP_VERSION entsprechen (z. B. "v39").
   var CHANGELOG = [
+    { v: "v3.14", titel: "Abgleich zwischen Geräten", punkte: [
+      ["🔄", "Änderungen von anderen Geräten kommen von selbst", "Ist die App offen, holt sie jede Minute und beim Zurückkehren in die App die Änderungen deiner anderen Geräte, ohne dass du neu laden musst."],
+      ["☁️", "Kein Eintrag bleibt mehr hängen", "Scheitert ein Speichern in der Cloud, etwa bei schwachem Netz, versucht die App es beim nächsten Abgleich erneut, statt die Änderung nur auf dem Gerät zu behalten."],
+      ["🧹", "Ruhiger im Hintergrund", "Mehrere Abgleiche gleichzeitig gibt es nicht mehr, und eine gestörte Antwort der Cloud wird nicht mehr als „leere Sammlung“ missverstanden."]
+    ]},
     { v: "v3.13", titel: "Aufgeräumt im Hintergrund", punkte: [
       ["🔒", "Fehlermeldung noch sparsamer", "Die stille Fehlermeldung schneidet jetzt auch aus der Seitenwechsel-Spur alles hinter dem Fragezeichen ab und meldet bei Safari keine Fehler mehr, die gar nicht von der App stammen."],
       ["🫧", "Blasen räumen sich zuverlässig auf", "Wird die Seite mitten in einer Blasen-Animation ausgeblendet, bleiben keine Blasen mehr stehen."],

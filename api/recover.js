@@ -20,10 +20,16 @@ export default async function handler(req, res) {
   // 1) E-Mail-Code anfordern
   if (action === "request") {
     if (!mailReady()) return res.status(200).json({ ok: false, mailReady: false });
+    // Bremse je ADRESSE, nicht nur je IP: sonst ließ sich ein Postfach mit vielen IPs
+    // fluten, und jede Mail entwertete den echten Code des Inhabers (Hydra 01.12.2026).
+    // Gilt für jede Adresse gleich, verrät also nicht, ob das Konto existiert.
+    if (!(await rateLimit(`rec-mail:${e}`, 3, 3600)))
+      return res.status(429).json({ error: "Für diese Adresse wurden gerade mehrere Codes angefordert. Bitte später erneut." });
     const user = await redis.get(`user:${e}`);
     if (user) {
       const c = genDigits(6);
       await redis.set(`reset:${e}`, await bcrypt.hash(c, 10), { ex: 900 });
+      await redis.del(`resetfail:${e}`); // neuer Code → neue fünf Versuche
       await sendMail(
         e,
         "Hon · Bücher Tracker — Passwort zurücksetzen",
@@ -40,7 +46,7 @@ export default async function handler(req, res) {
   }
 
   // 2) Neues Passwort setzen (per E-Mail-Code oder Wiederherstellungs-Code)
-  if (!newPassword || newPassword.length < 6)
+  if (typeof newPassword !== "string" || newPassword.length < 6)
     return res.status(400).json({ error: "Das neue Passwort braucht mindestens 6 Zeichen." });
   const user = await redis.get(`user:${e}`);
 
@@ -52,20 +58,29 @@ export default async function handler(req, res) {
   // obwohl der nie ausprobiert wurde. Nur der E-Mail-Zaehler darf ihn entwerten.
   const failKeyMail = `resetfail:${e}`;
   const failKeyCode = `recfail:${e}`;
-  const bumpMail = async () => { const n = await redis.incr(failKeyMail); if (n === 1) await redis.expire(failKeyMail, 900); if (n >= 5) await redis.del(`reset:${e}`); };
-  const bumpCode = async () => { const n = await redis.incr(failKeyCode); if (n === 1) await redis.expire(failKeyCode, 900); };
+  // Der Versuch wird ZUERST gezählt, dann verglichen. Vorher zählte erst der Fehlschlag
+  // nach dem (langsamen) bcrypt-Vergleich: 25 gleichzeitige Rateversuche liefen alle
+  // durch, bevor der Zähler 5 erreichte (Hydra-Pentest 01.12.2026).
+  const versuch = async (k) => { const n = await redis.incr(k); if (n === 1) await redis.expire(k, 900); return n; };
+  const ABGELAUFEN = "Code abgelaufen oder ungültig. Bitte neu anfordern.";
 
   if (action === "code") {
+    if ((await versuch(failKeyCode)) > 10)
+      return res.status(429).json({ error: "Zu viele Versuche für dieses Konto. Bitte in 15 Minuten erneut." });
     if (!user || !user.recoveryHash) return res.status(401).json({ error: "E-Mail oder Code falsch." });
     const ok = await bcrypt.compare(canon(code), user.recoveryHash);
-    if (!ok) { await bumpCode(); return res.status(401).json({ error: "Wiederherstellungs-Code falsch." }); }
+    if (!ok) return res.status(401).json({ error: "Wiederherstellungs-Code falsch." });
   } else if (action === "email") {
+    const n = await versuch(failKeyMail);
+    if (n > 5) { await redis.del(`reset:${e}`); return res.status(401).json({ error: ABGELAUFEN }); }
     const stored = await redis.get(`reset:${e}`);
-    if (!stored) return res.status(401).json({ error: "Code abgelaufen oder ungültig. Bitte neu anfordern." });
+    if (!stored) return res.status(401).json({ error: ABGELAUFEN });
     const ok = await bcrypt.compare(String(code || "").trim(), stored);
-    if (!ok) { await bumpMail(); return res.status(401).json({ error: "Code falsch." }); }
+    if (!ok) { if (n >= 5) await redis.del(`reset:${e}`); return res.status(401).json({ error: "Code falsch." }); }
     if (!user) return res.status(401).json({ error: "Konto nicht gefunden." });
-    await redis.del(`reset:${e}`);
+    // Einlösen = Löschen. Nur wer den Code tatsächlich entfernt, darf weiter — zwei
+    // gleichzeitige Anfragen mit demselben Code setzten sonst beide ein Passwort.
+    if (!(await redis.del(`reset:${e}`))) return res.status(401).json({ error: ABGELAUFEN });
   } else {
     return res.status(400).json({ error: "Unbekannte Aktion." });
   }

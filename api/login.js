@@ -22,8 +22,11 @@ export default async function handler(req, res) {
   // Konstante Laufzeit: auch bei nicht existentem Konto einen bcrypt-Vergleich
   // ausführen (gegen Dummy-Hash), damit die Antwortzeit keine Existenz verrät.
   const hash = (user && user.hash) ? user.hash : DUMMY_HASH;
-  const ok = await bcrypt.compare(password || "", hash);
+  const ok = await bcrypt.compare(typeof password === "string" ? password : "", hash);
   if (!user || !user.hash || !ok) return res.status(401).json({ error: "E-Mail oder Passwort falsch." });
+  // Erfolgreiche Anmeldungen zählen nicht gegen die Kontobremse — sonst sperrte sich
+  // ein Konto nach 20 normalen Anmeldungen pro Stunde selbst aus.
+  await redis.del(`rl:loginacct:${e}`);
 
   const pv = user.pwdAt || user.createdAt || 0;
   return res.status(200).json({ token: makeToken(e, pv), email: e });

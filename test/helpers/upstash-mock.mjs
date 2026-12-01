@@ -12,11 +12,23 @@ export function startMock() {
     const k = args[1];
     switch (cmd) {
       case 'get': { const e = db.get(k); return e && e.typ === 'string' ? e.val : null; }
-      case 'set': { db.set(k, { typ: 'string', val: String(args[2]) }); return 'OK'; }
+      case 'set': {
+        // Optionen wie Upstash: NX (nur wenn frei) und EX <sekunden>
+        const opt = args.slice(3).map((x) => String(x).toLowerCase());
+        if (opt.includes('nx') && db.has(k)) return null;
+        const e = { typ: 'string', val: String(args[2]) };
+        const ex = opt.indexOf('ex'); if (ex >= 0) e.ab = Date.now() + Number(opt[ex + 1]) * 1000;
+        db.set(k, e); return 'OK';
+      }
       case 'del': { let n = 0; for (const key of args.slice(1)) if (db.delete(key)) n++; return n; }
       case 'type': { const e = db.get(k); return e ? e.typ : 'none'; }
-      case 'incr': { const e = db.get(k); const n = (e ? Number(e.val) : 0) + 1; db.set(k, { typ: 'string', val: String(n) }); return n; }
-      case 'expire': return 1;
+      case 'incr': { const e = db.get(k); const n = (e ? Number(e.val) : 0) + 1; db.set(k, { typ: 'string', val: String(n), ab: e && e.ab }); return n; }
+      // Ablauf wird gemerkt (nicht vollzogen), damit ttl wie bei Upstash antwortet:
+      // -2 = Schluessel fehlt, -1 = kein Ablauf, sonst Restsekunden.
+      case 'expire': { const e = db.get(k); if (!e) return 0; e.ab = Date.now() + Number(args[2]) * 1000; return 1; }
+      case 'ttl': { const e = db.get(k); if (!e) return -2; return e.ab ? Math.max(0, Math.ceil((e.ab - Date.now()) / 1000)) : -1; }
+      case 'rename': { const e = db.get(k); if (!e) throw new Error('ERR no such key'); db.delete(k); db.set(args[2], e); return 'OK'; }
+      case 'hlen': { const e = db.get(k); return e && e.typ === 'hash' ? Object.keys(e.val).length : 0; }
       case 'hset': {
         const e = db.get(k); const h = (e && e.typ === 'hash') ? e.val : {};
         for (let i = 2; i < args.length; i += 2) h[args[i]] = String(args[i + 1]);

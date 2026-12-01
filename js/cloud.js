@@ -301,7 +301,13 @@
     if (syncPausiert()) return Promise.reject(new Error(PAUSE_TEXT));
     return fetch(API + '/sync?app=' + APP, { headers: { Authorization: 'Bearer ' + t } }).then(function (res) {
       pruefeAntwort(res);
-      return res.json().catch(function () { return {}; }).then(function (j) { return j.data || null; });
+      // Eine unlesbare Antwort ist KEINE leere Cloud. Früher wurde daraus {} → data null →
+      // „Cloud leer" → Voll-Push, der die Cloud-Sammlung überschrieb (Hydra-Chaos 01.12.2026).
+      // Nur ein ausdrückliches {"data":null} heißt: für dieses Konto liegt noch nichts.
+      return res.json().catch(function () { return null; }).then(function (j) {
+        if (!j || typeof j !== 'object' || !('data' in j)) throw new Error('Cloud-Antwort unlesbar. Später erneut versuchen.');
+        return j.data || null;
+      });
     });
   }
 
@@ -363,7 +369,18 @@
   }
 
   // Pull + Merge; bei Änderung Push + UI-Refresh über Callback (kein Reload nötig)
+  // Nie zwei Abgleiche gleichzeitig: Intervall, Sichtbarkeitswechsel und der Knopf
+  // „Jetzt synchronisieren" teilen sich einen laufenden Abgleich, statt parallel
+  // denselben Stand zu holen und gegeneinander hochzuschieben.
+  var laufenderSync = null;
   function syncNow(opts) {
+    if (laufenderSync) return laufenderSync;
+    laufenderSync = syncNowEinmal(opts);
+    var fertig = function () { laufenderSync = null; };
+    laufenderSync.then(fertig, fertig);
+    return laufenderSync;
+  }
+  function syncNowEinmal(opts) {
     opts = opts || {};
     return pull().then(function (remote) {
       var changed = mergeApply(remote);
@@ -371,7 +388,10 @@
       // jetzt darf gepusht werden. mergeApply wirft bei unlesbaren Daten, dann
       // bleibt die Sperre stehen.
       erstSyncOk = true;
-      lastHash = lightHash();
+      // lastHash erst NACH erfolgreichem Push fortschreiben. Vorher stand er schon hier:
+      // scheiterte der erste Push (503, 429, Netz), hielt scheduledPush() den Stand für
+      // hochgeladen und versuchte es nie wieder (Hydra-Chaos 01.12.2026).
+      var stand = lightHash();
       // pushDelta: beim ersten Mal (lastFields==null) voll (Migration/Baseline),
       // danach nur geänderte Sammlungen → Gesamtdaten dürfen die 4-MB-Blob-Grenze
       // überschreiten, solange jede EINZELNE Sammlung darunter bleibt.
@@ -387,7 +407,10 @@
       if (changed && typeof global.BKCloudOnChange === 'function') {
         try { global.BKCloudOnChange(); } catch (e) {}
       }
-      return pushDelta().then(function () { return { changed: changed }; });
+      return pushDelta().then(function (ok) {
+        if (ok) lastHash = stand;
+        return { changed: changed };
+      });
     });
   }
 
@@ -398,8 +421,23 @@
     pushTimer = setTimeout(function () {
       var h = lightHash();
       if (h === lastHash) return;               // nichts geändert → nicht komprimieren, nicht pushen
-      pushDelta().then(function (ok) { if (ok) lastHash = h; }).catch(function () {});
+      // Vor dem Hochladen IMMER erst abholen und zusammenführen (syncNow = pull → merge → push).
+      // Die Sammlung liegt in der Cloud als EIN Feld (bk_books_lz); ein reiner Push ersetzt es
+      // komplett. Vorher holte ein offenes Gerät nach dem Start nie wieder ab — Gerät B schob
+      // seinen Stand ohne das Buch hoch, das Gerät A inzwischen angelegt hatte, und es fehlte
+      // in der Cloud (Hydra 01.12.2026).
+      abgleichen();
     }, PUSH_DEBOUNCE);
+  }
+  // Ohne eigene Änderung trotzdem regelmäßig abholen, damit ein offenes Gerät sieht, was
+  // die anderen eingetragen haben — aber nur im Vordergrund und nicht bei jedem 8-s-Takt.
+  var PULL_MS = 60000, letzterAbgleich = 0;
+  function abholenFaellig() {
+    return document.visibilityState !== 'hidden' && Date.now() - letzterAbgleich >= PULL_MS;
+  }
+  function abgleichen() {
+    letzterAbgleich = Date.now();
+    return syncNow({}).catch(function () {});
   }
 
   // ───── Status-Zeile (im Einstellungen-Panel) ─────
@@ -605,7 +643,7 @@
     try { lastSyncAt = parseInt(lsGet('bk_cloud_lastsync') || '0', 10) || 0; } catch (e) {}
     refreshStatusLine();
     if (isLoggedIn()) {
-      syncNow({}).catch(function () {});
+      abgleichen();
     }
     setInterval(function () {
       // Scheiterte der Start-Abgleich, wird er hier WIEDERHOLT statt einfach zu
@@ -613,17 +651,27 @@
       // ein offline gestarteter Tab schob seinen ungeprüften Stand in die Cloud,
       // sobald das Netz zurückkam.
       if (isLoggedIn() && !erstSyncOk && !leseFehler) {
-        syncNow({}).catch(function () {});
+        abgleichen();
         refreshStatusLine();
+        return;
+      }
+      // Regelmäßig abholen, was andere Geräte eingetragen haben (siehe PULL_MS).
+      if (isLoggedIn() && erstSyncOk && !leseFehler && abholenFaellig()) {
+        abgleichen().then(refreshStatusLine);
         return;
       }
       scheduledPush();
       refreshStatusLine();
     }, POLL_MS);
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'hidden' && isLoggedIn() && erstSyncOk) {
-        var hh = lightHash();
-        if (hh !== lastHash) pushDelta().then(function (ok) { if (ok) lastHash = hh; }).catch(function () {});
+      if (!isLoggedIn() || !erstSyncOk || leseFehler) return;
+      if (document.visibilityState === 'hidden') {
+        // Beim Wegwechseln nur abgleichen, wenn es etwas hochzuladen gibt —
+        // auch hier erst abholen und zusammenführen, nie blind überschreiben.
+        if (lightHash() !== lastHash) abgleichen();
+      } else {
+        // Zurück im Vordergrund: sofort holen, was andere Geräte inzwischen geändert haben.
+        abgleichen().then(refreshStatusLine);
       }
     });
   }

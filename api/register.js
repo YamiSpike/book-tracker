@@ -14,16 +14,21 @@ export default async function handler(req, res) {
   const { email, password } = readBody(req);
   const e = norm(email);
   if (!validEmail(e)) return res.status(400).json({ error: "Ungültige E-Mail-Adresse." });
-  if (!password || password.length < 6)
+  if (typeof password !== "string" || password.length < 6)
     return res.status(400).json({ error: "Das Passwort braucht mindestens 6 Zeichen." });
 
+  const BELEGT = "Diese E-Mail ist bereits registriert. Bitte anmelden.";
   const exists = await redis.get(`user:${e}`);
-  if (exists) return res.status(409).json({ error: "Diese E-Mail ist bereits registriert. Bitte anmelden." });
+  if (exists) return res.status(409).json({ error: BELEGT });
 
   const hash = await bcrypt.hash(password, 10);
   const recoveryCode = genRecovery();
   const recoveryHash = await bcrypt.hash(canon(recoveryCode), 10);
   const now = Date.now();
-  await redis.set(`user:${e}`, { email: e, hash, recoveryHash, createdAt: now, pwdAt: now });
+  // nx: nur anlegen, wenn das Konto noch nicht existiert. Zwischen get und set liegen
+  // zwei bcrypt-Läufe; ohne nx bekamen parallele Registrierungen derselben Adresse
+  // alle 200 samt Wiederherstellungs-Code, gültig blieb nur einer (Hydra 01.12.2026).
+  const angelegt = await redis.set(`user:${e}`, { email: e, hash, recoveryHash, createdAt: now, pwdAt: now }, { nx: true });
+  if (!angelegt) return res.status(409).json({ error: BELEGT });
   return res.status(200).json({ token: makeToken(e, now), email: e, recoveryCode });
 }

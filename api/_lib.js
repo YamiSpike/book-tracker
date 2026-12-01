@@ -6,6 +6,7 @@
 import { Redis } from "@upstash/redis";
 import jwt from "jsonwebtoken";
 import { randomInt } from "node:crypto";
+import { testSpeicher } from "./_testspeicher.js";
 
 // Lazy-Init: stürzt nicht ab, wenn die DB noch nicht eingerichtet ist.
 // Erkennt mehrere Namensschemata (Vercel-Upstash-Integration benennt die Vars unterschiedlich).
@@ -29,6 +30,12 @@ function resolveRedisEnv() {
 }
 export function getRedis() {
   if (_redis) return _redis;
+  // Nur für lokale Tests (scripts/dev-server.mjs im Probemodus): Speicher im
+  // Arbeitsspeicher statt Upstash. Auf Vercel nie aktiv — dort ist VERCEL gesetzt.
+  if (process.env.BOOKS_TESTSPEICHER === "1" && !process.env.VERCEL) {
+    _redis = testSpeicher();
+    return _redis;
+  }
   const { url, token } = resolveRedisEnv();
   if (!url || !token) return null;
   _redis = new Redis({ url, token });
@@ -69,7 +76,28 @@ export function readBody(req) {
 }
 
 export const norm = (e) => String(e || "").trim().toLowerCase();
-export const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
+// Streng wie nihongo-app und Aeon: Konten liegen im geteilten user:<email>-Bestand, und ein
+// Doppelpunkt bricht die Schlüssel (user:, data:<app>:) — über Books ließ sich sonst ein Konto
+// „nihongo:opfer@x.de" anlegen. Anführungszeichen, Backslash, <>,;()[] verwandelt Upstash beim
+// Lesen teils als JSON zurück. Unsichtbare Formatzeichen (\p{Cf}, z. B. U+200B) und C0/C1-
+// Steuerzeichen erzeugen Doppelgänger („opfer​@x.de" sieht aus wie „opfer@x.de").
+// Apostroph und + bleiben erlaubt. Login prüft bewusst nicht das Format (Altkonten).
+const TEIL = "[^@\\s\"\\\\:<>,;()\\[\\]\\x00-\\x1f\\x7f-\\x9f\\p{Cf}]+";
+const EMAIL_STRENG = new RegExp(`^${TEIL}@${TEIL}\\.${TEIL}$`, "u");
+export const validEmail = (e) => typeof e === "string" && e.length <= 254 && EMAIL_STRENG.test(e);
+
+// Token prüfen UND gegen das Konto abgleichen. Ungültig, wenn das Konto fehlt (gelöscht)
+// oder das Passwort nach Ausstellung des Tokens neu gesetzt wurde (pwdAt > pv).
+// Liefert die E-Mail oder null. Kostet einen Redis-Zugriff — darum steht es in den
+// Endpunkten VOR dem Rate-Limit: ein entwertetes Token soll kein Kontingent verbrauchen.
+export async function pruefeSitzung(redis, req) {
+  const p = verifyPayload(req);
+  if (!p || typeof p.email !== "string") return null;
+  const user = await redis.get(`user:${p.email}`);
+  if (!user || typeof user !== "object") return null;
+  if ((user.pwdAt || 0) > (p.pv || 0)) return null;
+  return p.email;
+}
 // Vertrauenswürdige Client-IP: Vercels x-real-ip wird vom Edge-Proxy gesetzt und
 // ist NICHT client-fälschbar. Der linke x-forwarded-for-Wert dagegen ist spoofbar
 // (Rate-Limit-Bypass). Fallback aufs RECHTE XFF-Ende (letzter Hop = vertrauenswürdig),
@@ -90,6 +118,10 @@ export async function rateLimit(key, max, windowSec) {
   const k = `rl:${key}`;
   const n = await redis.incr(k);
   if (n === 1) await redis.expire(k, windowSec);
+  // Selbstheilung: incr und expire sind zwei getrennte Aufrufe. Scheiterte das expire
+  // einmal, hätte der Zähler keinen Ablauf mehr und sperrte für immer (Hydra-Chaos
+  // 01.12.2026). Geprüft wird nur, wenn ohnehin gesperrt würde — kostet sonst nichts.
+  else if (n > max && (await redis.ttl(k)) === -1) await redis.expire(k, windowSec);
   return n <= max;
 }
 

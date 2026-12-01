@@ -70,6 +70,9 @@ function machFetch() {
 
 const tok = makeToken('clara@example.com', 0);
 const KEY = 'data:books:clara@example.com';
+// sync.js prüft seit v3.14 die Sitzung gegen user:<email> — die Testkonten müssen existieren.
+for (const e of ['clara@example.com', 'bert@example.com'])
+  mock.db.set('user:' + e, { typ: 'string', val: JSON.stringify({ email: e, hash: 'x', pwdAt: 0 }) });
 const buch = (id, t) => ({ id, title: t, authors: ['A'], status: 'read', updatedAt: 1000 });
 
 // WICHTIG: cloud.js OHNE Token laden. start() startet sonst sofort einen eigenen
