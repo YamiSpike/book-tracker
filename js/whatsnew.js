@@ -14,6 +14,9 @@
   // { v, titel, punkte: [ [Icon, Überschrift, Erklärung], … ] }
   // v muss exakt dem Präfix von APP_VERSION entsprechen (z. B. "v39").
   var CHANGELOG = [
+    { v: "v3.15", titel: "Neues App-Icon", punkte: [
+      ["🎨", "Neues App-Icon", "Hon hat ein neues Symbol auf dem Startbildschirm."]
+    ]},
     { v: "v3.14", titel: "Abgleich zwischen Geräten", punkte: [
       ["🔄", "Änderungen von anderen Geräten kommen von selbst", "Ist die App offen, holt sie jede Minute und beim Zurückkehren in die App die Änderungen deiner anderen Geräte, ohne dass du neu laden musst."],
       ["☁️", "Kein Eintrag bleibt mehr hängen", "Scheitert ein Speichern in der Cloud, etwa bei schwachem Netz, versucht die App es beim nächsten Abgleich erneut, statt die Änderung nur auf dem Gerät zu behalten."],
