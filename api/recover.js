@@ -86,28 +86,31 @@ export default async function handler(req, res) {
     const h = (user && typeof user.recoveryHash === "string") ? user.recoveryHash : DUMMY_HASH;
     const ok = await bcrypt.compare(canon(code), h);
     if (!user || !user.recoveryHash || !ok) return res.status(401).json({ error: FALSCH });
-    // Einmal einlösen: parallele Anfragen mit demselben Code bekamen sonst je ein neues
-    // Passwort und je einen eigenen Code, gültig blieb nur der letzte (Hydra AniVault 20.12.)
-    if (!(await redis.set(`rec-einmal:${e}`, 1, { nx: true, ex: 30 })))
-      return res.status(429).json({ error: "Gerade läuft schon ein Zurücksetzen. Bitte einen Moment warten." });
-    // Wurde das Konto zwischen Lesen und Sperren schon zurückgesetzt (Nachzügler mit dem alten
-    // Code nach der Freigabe unten), gilt der Code nicht mehr
-    const frisch = await redis.get(`user:${e}`);
-    if (!frisch || frisch.pwdAt !== user.pwdAt) { await redis.del(`rec-einmal:${e}`); return res.status(401).json({ error: FALSCH }); }
-    // Ein noch offener Mail-Code würde den gleich gezeigten neuen Code wieder entwerten
-    await redis.del(`reset:${e}`);
   } else {
     const n = await versuch(failKeyMail);
-    if (n > 5) { await redis.del(`reset:${e}`); return res.status(401).json({ error: FALSCH }); }
+    // Auch gesperrt einmal bcrypt rechnen: „Code anfordern“ setzt den Zähler nur bei echten
+    // Konten zurück, eine sofortige Antwort verriet sonst das Konto (Hydra Books 20.12.)
+    if (n > 5) { await redis.del(`reset:${e}`); await bcrypt.compare("0", DUMMY_HASH); return res.status(401).json({ error: FALSCH }); }
     // Ohne gespeicherten Code dieselbe Antwort und Laufzeit wie bei falschem Code:
     // vorher kam „abgelaufen“ sofort, „falsch“ erst nach bcrypt — ablesbar, ob ein Code liegt
     const stored = await redis.get(`reset:${e}`);
-    const ok = await bcrypt.compare(String(code || "").trim(), typeof stored === "string" ? stored : DUMMY_HASH);
+    const ok = await bcrypt.compare((typeof code === "string" ? code : "").trim(),typeof stored === "string" ? stored : DUMMY_HASH);
     if (!stored || !ok || !user) { if (stored && n >= 5) await redis.del(`reset:${e}`); return res.status(401).json({ error: FALSCH }); }
     // Einlösen = Löschen. Nur wer den Code tatsächlich entfernt, darf weiter — zwei
     // gleichzeitige Anfragen mit demselben Code setzten sonst beide ein Passwort.
     if ((await redis.del(`reset:${e}`)) !== 1) return res.status(401).json({ error: FALSCH });
   }
+  // Einmal einlösen, über BEIDE Wege: parallele Anfragen bekamen sonst je ein neues Passwort und
+  // je einen eigenen Code, gültig blieb nur der letzte (Hydra AniVault 20.12.). Stand die Sperre
+  // nur im Code-Weg, lieferten „per Code“ und „per E-Mail“ zugleich beide 200 (Hydra Books 20.12.)
+  if (!(await redis.set(`rec-einmal:${e}`, 1, { nx: true, ex: 30 })))
+    return res.status(429).json({ error: "Gerade läuft schon ein Zurücksetzen. Bitte einen Moment warten." });
+  // Wurde das Konto zwischen Lesen und Sperren schon zurückgesetzt (Nachzügler nach der
+  // Freigabe unten), gilt der Code nicht mehr
+  const frisch = await redis.get(`user:${e}`);
+  if (!frisch || frisch.pwdAt !== user.pwdAt) { await redis.del(`rec-einmal:${e}`); return res.status(401).json({ error: FALSCH }); }
+  // Ein noch offener Mail-Code würde den gleich gezeigten neuen Code wieder entwerten
+  if (action === "code") await redis.del(`reset:${e}`);
   await redis.del(failKeyMail);
   await redis.del(failKeyCode);
 
@@ -118,6 +121,6 @@ export default async function handler(req, res) {
   await redis.set(`user:${e}`, { ...user, hash, recoveryHash, pwdAt: now });
   // Einmal-Sperre freigeben: sie soll nur GLEICHZEITIGE Einlösungen abfangen, nicht ein
   // späteres Zurücksetzen (die 30 s bleiben nur als Netz, falls diese Anfrage abbricht)
-  if (action === "code") await redis.del(`rec-einmal:${e}`);
+  await redis.del(`rec-einmal:${e}`);
   return res.status(200).json({ token: makeToken(e, now), email: e, recoveryCode });
 }

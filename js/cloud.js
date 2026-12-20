@@ -472,6 +472,12 @@
   // Wiederherstellungs-Code ungesichert offen, kommt erst die Rückfrage: Der Code erscheint
   // nur dieses eine Mal (Nutzerauftrag 20.12.2026, Vorlage code-sichern).
   function codeUngesichert() { return !!elModal && (view === 'recovery' || view === 'recovery-frage') && !codeGesichert; }
+  // Neuladen, Zurück oder Tab schließen bei offenem Code: Browser-Rückfrage. Die eigenen Knöpfe
+  // (Update, Neu laden) fragen über zumCode(); F5 und Wischen kamen daran vorbei (Hydra Books 20.12.).
+  // iOS zeigt diese Rückfrage nicht — dort bleibt das Fenster selbst die Sicherung.
+  window.addEventListener('beforeunload', function (ev) {
+    if (codeUngesichert()) { ev.preventDefault(); ev.returnValue = ''; }
+  });
   function closeModal(ev, zwingend) {
     if (!elModal) return;
     if (zwingend !== true && codeUngesichert()) { frageZiel = 'schliessen'; view = 'recovery-frage'; renderModal(); return; }

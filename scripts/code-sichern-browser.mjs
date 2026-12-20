@@ -106,6 +106,13 @@ await p.evaluate(() => { window.__vorLaden = 1; document.getElementById('bk-upd-
 await p.waitForTimeout(800);
 ok(await p.evaluate(() => window.__vorLaden === 1) && (await p.locator('#cloud-modal .c-code').count()) === 1, 'Update-Klick lädt nicht neu, Code bleibt');
 ok(await p.locator('#cloud-modal', { hasText: 'Sichere zuerst deinen Code' }).count() === 1, 'Hinweis „Sichere zuerst deinen Code“');
+// F5/Zurück am Knopf vorbei: der Browser muss fragen; „Bleiben“ lässt den Code stehen (Hydra Books 20.12., F2)
+let dialogTyp = null;
+p.once('dialog', (d) => { dialogTyp = d.type(); d.dismiss().catch(() => {}); });
+await p.evaluate(() => { window.__vorLaden = 1; location.reload(); }).catch(() => {});
+await p.waitForTimeout(1200);
+ok(dialogTyp === 'beforeunload' && await p.evaluate(() => window.__vorLaden === 1) && (await p.locator('#cloud-modal .c-code').count()) === 1,
+  `Neuladen bei offenem Code fragt nach (${dialogTyp}), „Bleiben“ behält den Code`);
 
 // Mit Haken: Fertig schließt ohne Rückfrage
 await p.check('#cloud-modal .c-gesichert');
