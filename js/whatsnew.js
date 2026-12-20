@@ -14,6 +14,10 @@
   // { v, titel, punkte: [ [Icon, Überschrift, Erklärung], … ] }
   // v muss exakt dem Präfix von APP_VERSION entsprechen (z. B. "v39").
   var CHANGELOG = [
+    { v: "v3.16", titel: "Deinen Wiederherstellungs-Code sicher aufheben", punkte: [
+      ["🔑", "Code sichern", "Nach dem Anlegen eines Kontos und nach jedem Zurücksetzen kannst du den Code kopieren, als Datei speichern oder teilen. Schließt du das Fenster ohne Sicherung, fragt die App vorher nach — der Code erscheint nur dieses eine Mal."],
+      ["✉️", "Neuer Code auch beim Weg per E-Mail", "Setzt du dein Passwort per E-Mail-Code zurück, siehst du jetzt auch den neuen Wiederherstellungs-Code. Vorher galt der alte nicht mehr, ohne dass es angezeigt wurde."]
+    ]},
     { v: "v3.15", titel: "Neues App-Icon", punkte: [
       ["🎨", "Neues App-Icon", "Hon hat ein neues Symbol auf dem Startbildschirm."]
     ]},

@@ -149,6 +149,8 @@ export async function sendMail(to, subject, html) {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({ from, to, subject, html }),
+      // Hängt Resend, wartete die Funktion sonst bis zu ihrer Grenze (Hydra AniVault 20.12., H7)
+      signal: AbortSignal.timeout(8000),
     });
     console.log(`[mail] resend status=${r.status} to=${maskEmail(to)}`);
     return r.ok;
