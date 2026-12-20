@@ -468,15 +468,33 @@
     return e;
   }
 
-  function closeModal() { if (elModal) { elModal.remove(); elModal = null; } }
+  // Jeder Weg zu (Kreuz, Tippen daneben, closeModal von außen) läuft hier durch. Steht ein
+  // Wiederherstellungs-Code ungesichert offen, kommt erst die Rückfrage: Der Code erscheint
+  // nur dieses eine Mal (Nutzerauftrag 20.12.2026, Vorlage code-sichern).
+  function codeUngesichert() { return !!elModal && (view === 'recovery' || view === 'recovery-frage') && !codeGesichert; }
+  // Neuladen, Zurück oder Tab schließen bei offenem Code: Browser-Rückfrage. Die eigenen Knöpfe
+  // (Update, Neu laden) fragen über zumCode(); F5 und Wischen kamen daran vorbei (Hydra Books 20.12.).
+  // iOS zeigt diese Rückfrage nicht — dort bleibt das Fenster selbst die Sicherung.
+  window.addEventListener('beforeunload', function (ev) {
+    if (codeUngesichert()) { ev.preventDefault(); ev.returnValue = ''; }
+  });
+  function closeModal(ev, zwingend) {
+    if (!elModal) return;
+    if (zwingend !== true && codeUngesichert()) { frageZiel = 'schliessen'; view = 'recovery-frage'; renderModal(); return; }
+    elModal.remove(); elModal = null; recoveryCodeShown = null;
+  }
 
-  function openModal() {
-    closeModal();
-    view = isLoggedIn() ? 'account' : 'auth'; emailSent = false; busy = false; lastMsg = null;
+  function modalAufbauen() {
     var card = h('div', { style: cardCss(), onclick: function (e) { e.stopPropagation(); } });
     elModal = h('div', { id: 'cloud-modal', style: overlayCss(), onclick: closeModal }, [card]);
     elModal._card = card;
     document.body.appendChild(elModal);
+  }
+  function openModal() {
+    if (codeUngesichert()) return;   // offener, ungesicherter Code bleibt stehen
+    closeModal(null, true);
+    view = isLoggedIn() ? 'account' : 'auth'; emailSent = false; busy = false; lastMsg = null;
+    modalAufbauen();
     renderModal();
   }
 
@@ -489,6 +507,7 @@
     if (view === 'account') renderAccount(card);
     else if (view === 'forgot') renderForgot(card);
     else if (view === 'recovery') renderRecovery(card);
+    else if (view === 'recovery-frage') renderRecoveryFrage(card);
     else renderAuth(card);
   }
 
@@ -552,12 +571,16 @@
       if (busy) return; lastVals.email = email.value;
       var e = email.value.trim(), p = pw.value;
       busy = true; setMsg({ ok: true, text: 'Bitte warten…' });
-      var op = authMode === 'register' ? register(e, p) : login(e, p);
+      var modus = authMode;   // gemerkt: das Fenster kann während der Anfrage geschlossen werden
+      var op = modus === 'register' ? register(e, p) : login(e, p);
       op.then(function (j) {
-        return syncNow({}).then(function () {
+        // Der Code zuerst, der Sync danach: Er wird nur dieses eine Mal geliefert. Vorher kam er
+        // erst nach syncNow() — scheiterte der Sync, fiel die Kette ins catch und der Code war
+        // still verloren; wer in der Wartezeit schloss, verlor ihn ebenso (Hydra AniVault 20.12., F1).
+        if (modus === 'register' && j.recoveryCode) { busy = false; codeAnzeigen(j.recoveryCode, 'Konto erstellt'); return; }
+        return syncNow({}).then(function () { return null; }, function (f) { return f; }).then(function (f) {
           busy = false;
-          if (authMode === 'register' && j.recoveryCode) { recoveryCodeShown = j.recoveryCode; view = 'recovery'; lastMsg = null; renderModal(); }
-          else { view = 'account'; lastMsg = { ok: true, text: 'Angemeldet & synchronisiert ✓' }; renderModal(); refreshStatusLine(); }
+          view = 'account'; lastMsg = f ? { ok: false, text: 'Angemeldet, aber noch nicht synchronisiert: ' + f.message } : { ok: true, text: 'Angemeldet & synchronisiert ✓' }; renderModal(); refreshStatusLine();
         });
       }).catch(function (err) { busy = false; setMsg({ ok: false, text: err.message }); });
     } }, [busy ? 'Bitte warten…' : (authMode === 'login' ? 'Anmelden' : 'Konto erstellen')]);
@@ -568,13 +591,83 @@
     var mb = msgBox(lastMsg); if (mb) card.appendChild(mb);
   }
 
-  // — Recovery-Code nach Registrierung anzeigen —
-  var recoveryCodeShown = null;
+  // ───── Wiederherstellungs-Code zeigen und sichern ─────
+  // Zustand in Variablen, nicht im DOM: renderModal baut die Karte bei jeder Meldung neu.
+  var recoveryCodeShown = null, recoveryStand = 'Konto erstellt', codeGesichert = false, frageZiel = 'weiter';
+  // Feste Linien-Symbole (kein Nutzertext, darum innerHTML unbedenklich)
+  var SYMBOL = {
+    kopieren: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+    datei: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+    teilen: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.2 10.8 7.6-4.4M8.2 13.2l7.6 4.4"/>'
+  };
+  function symbol(name) {
+    var s = document.createElement('span');
+    s.setAttribute('aria-hidden', 'true');
+    s.style.cssText = 'display:block;color:#f5c96b;line-height:0';
+    s.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + SYMBOL[name] + '</svg>';
+    return s;
+  }
+  // Zeigt den Code — auch wenn das Fenster in der Wartezeit geschlossen wurde: dann geht es
+  // wieder auf. Danach läuft der erste Sync im Hintergrund; sein Ausgang steht in codeSyncStand.
+  var codeSyncStand = 'laeuft', codeSyncFehler = null;
+  function codeAnzeigen(code, stand) {
+    if (!elModal) { modalAufbauen(); emailSent = false; }
+    recoveryCodeShown = code; recoveryStand = stand; codeGesichert = false; view = 'recovery'; lastMsg = null; renderModal();
+    refreshStatusLine();
+    codeSyncStand = 'laeuft'; codeSyncFehler = null;
+    syncNow({}).then(function () { codeSyncStand = 'ok'; }, function (f) { codeSyncStand = 'fehler'; codeSyncFehler = f; }).then(function () {
+      refreshStatusLine();
+      // Steht schon die Kontoansicht mit „wird synchronisiert“, die Meldung nachziehen
+      if (elModal && view === 'account' && lastMsg && lastMsg.syncWartet) { lastMsg = syncMeldung(); renderModal(); }
+    });
+  }
+  function syncMeldung() {
+    if (codeSyncStand === 'ok') return { ok: true, text: 'Cloud-Sync ist aktiv ✓' };
+    if (codeSyncStand === 'fehler') return { ok: false, text: 'Angemeldet, aber noch nicht synchronisiert: ' + (codeSyncFehler && codeSyncFehler.message || 'unbekannter Fehler') };
+    return { ok: true, text: 'Wird synchronisiert…', syncWartet: true };
+  }
+  function codeVerlassen(ziel) {
+    recoveryCodeShown = null;
+    if (ziel === 'schliessen') { closeModal(null, true); refreshStatusLine(); return; }
+    view = 'account'; lastMsg = syncMeldung(); renderModal(); refreshStatusLine();
+  }
+  // Für den Update-Knopf (js/update.js): statt neu zu laden zurück zum Code, mit Hinweis im Fenster
+  function zumCode() {
+    if (!codeUngesichert()) return false;
+    view = 'recovery'; setMsg({ ok: false, text: 'Sichere zuerst deinen Code, dann aktualisieren.' });
+    return true;
+  }
   function renderRecovery(card) {
-    card.appendChild(h('div', { style: 'font-size:12px;color:#34d399;font-weight:700;margin-bottom:6px' }, ['✓ Konto erstellt']));
-    card.appendChild(h('div', { style: 'font-size:11.5px;color:#ddd;line-height:1.5;margin-bottom:10px' }, ['Notiere dir diesen Wiederherstellungs-Code GUT. Damit setzt du dein Passwort zurück, falls du es vergisst (auch ohne E-Mail):']));
-    card.appendChild(h('div', { style: 'font-family:monospace;font-size:20px;font-weight:800;letter-spacing:3px;text-align:center;padding:14px;border-radius:11px;background:rgba(255,255,255,.06);border:1px dashed rgba(245,201,107,.5);color:#fff;user-select:all' }, [recoveryCodeShown || '']));
-    card.appendChild(h('button', { style: primaryBtnCss(false) + ';margin-top:14px', onclick: function () { view = 'account'; lastMsg = { ok: true, text: 'Willkommen! Cloud-Sync ist aktiv ✓' }; renderModal(); refreshStatusLine(); } }, ['Code notiert — weiter']));
+    var CS = window.CodeSichern, code = recoveryCodeShown || '', opt = { email: getEmail() || '', app: 'Hon Bücher Tracker' };
+    card.appendChild(h('div', { style: 'font-size:12px;color:#34d399;font-weight:700;margin-bottom:6px' }, ['✓ ' + recoveryStand]));
+    card.appendChild(h('div', { style: 'font-size:11.5px;color:#ddd;line-height:1.5;margin-bottom:10px' }, ['Mit diesem Code setzt du dein Passwort zurück, falls du es vergisst. Du siehst ihn nur dieses eine Mal — sichere ihn jetzt.']));
+    card.appendChild(h('div', { 'class': 'c-code', style: 'font-family:monospace;font-size:20px;font-weight:800;letter-spacing:3px;text-align:center;padding:14px;border-radius:11px;background:rgba(255,255,255,.06);border:1px dashed rgba(245,201,107,.5);color:#fff;user-select:all;-webkit-user-select:all' }, [code]));
+    var knopfCss = 'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:64px;padding:8px 4px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#f6efe6;cursor:pointer;font-size:12px;font-weight:700;font-family:inherit';
+    var aktionen = [['kopieren', 'Kopieren'], ['datei', 'Als Datei']];
+    if (CS && CS.teilenMoeglich()) aktionen.push(['teilen', 'Teilen']);
+    card.appendChild(h('div', { style: 'display:grid;grid-template-columns:repeat(' + aktionen.length + ',minmax(0,1fr));gap:8px;margin-top:12px' }, aktionen.map(function (a) {
+      return h('button', { type: 'button', 'class': 'c-akt', 'data-akt': a[0], style: knopfCss, onclick: function () {
+        if (!CS) { setMsg({ ok: false, text: 'Markiere den Code und kopiere ihn von Hand.' }); return; }
+        if (a[0] === 'kopieren') CS.kopieren(code).then(function (ok) { setMsg(ok ? { ok: true, text: 'Code kopiert. Füg ihn jetzt an einem sicheren Ort ein.' } : { ok: false, text: 'Kopieren hat nicht geklappt. Markiere den Code und kopiere ihn von Hand.' }); });
+        // Ein Download meldet der Seite keinen Erfolg (iOS-Home-Bildschirm-Apps schon gar nicht) → Haken bleibt bei der Person
+        else if (a[0] === 'datei') setMsg(CS.dateiSpeichern(code, opt) ? { ok: true, text: 'Datei prüfen, dann den Haken setzen.' } : { ok: false, text: 'Speichern hat nicht geklappt.' });
+        else CS.teilen(code, opt).then(function (r) { if (r === 'ok') { codeGesichert = true; renderModal(); } else if (r === 'nein') setMsg({ ok: false, text: 'Teilen hat nicht geklappt.' }); });
+      } }, [symbol(a[0]), a[1]]);
+    })));
+    var haken = h('input', { type: 'checkbox', 'class': 'c-gesichert', style: 'width:20px;height:20px;margin:0;accent-color:#d97706;flex:none' });
+    haken.checked = codeGesichert;
+    haken.addEventListener('change', function () { codeGesichert = haken.checked; });
+    card.appendChild(h('label', { style: 'display:flex;align-items:center;gap:10px;min-height:44px;margin-top:10px;font-size:12.5px;color:#f6efe6;cursor:pointer' }, [haken, 'Ich habe den Code gesichert']));
+    card.appendChild(h('button', { type: 'button', 'class': 'c-fertig', style: primaryBtnCss(false) + ';margin-top:6px', onclick: function () {
+      if (codeGesichert) codeVerlassen('weiter'); else { frageZiel = 'weiter'; view = 'recovery-frage'; renderModal(); }
+    } }, ['Fertig']));
+    var mb = msgBox(lastMsg); if (mb) card.appendChild(mb);
+  }
+  function renderRecoveryFrage(card) {
+    card.appendChild(h('div', { style: 'font-size:14px;font-weight:800;color:#f6efe6;margin:4px 0 8px' }, ['Ohne Sicherung schließen?']));
+    card.appendChild(h('div', { style: 'font-size:12px;color:#ddd;line-height:1.5' }, ['Du siehst den Code danach nie wieder. Ohne ihn kann dich ein vergessenes Passwort aus dem Konto aussperren.']));
+    card.appendChild(h('button', { type: 'button', 'class': 'c-zurueck', style: primaryBtnCss(false) + ';margin-top:14px', onclick: function () { view = 'recovery'; lastMsg = null; renderModal(); } }, ['Zurück zum Code']));
+    card.appendChild(h('button', { type: 'button', 'class': 'c-trotzdem', style: btnCss('rgba(255,255,255,.2)', 'transparent', '#ccc', false) + ';width:100%;margin-top:8px;padding:11px', onclick: function () { codeVerlassen(frageZiel); } }, ['Trotzdem schließen']));
   }
 
   // — Passwort vergessen —
@@ -595,10 +688,11 @@
       card.appendChild(h('button', { style: primaryBtnCss(busy), onclick: function () {
         if (busy) return; busy = true; setMsg({ ok: true, text: 'Prüfe…' });
         recoverWithCode(email.value.trim(), code.value, npw.value).then(function (j) {
-          return syncNow({}).then(function () {
+          // Wie beim Registrieren: der neue Code zuerst, der Sync danach im Hintergrund.
+          if (j.recoveryCode) { busy = false; codeAnzeigen(j.recoveryCode, 'Neues Passwort gesetzt'); return; }
+          return syncNow({}).then(function () { return null; }, function (f) { return f; }).then(function (f) {
             busy = false;
-            if (j.recoveryCode) { recoveryCodeShown = j.recoveryCode; view = 'recovery'; lastMsg = null; renderModal(); }
-            else { view = 'account'; lastMsg = { ok: true, text: 'Passwort neu gesetzt ✓' }; renderModal(); refreshStatusLine(); }
+            view = 'account'; lastMsg = f ? { ok: false, text: 'Passwort neu gesetzt, aber noch nicht synchronisiert: ' + f.message } : { ok: true, text: 'Passwort neu gesetzt ✓' }; renderModal(); refreshStatusLine();
           });
         }).catch(function (e) { busy = false; setMsg({ ok: false, text: e.message }); });
       } }, ['Passwort zurücksetzen']));
@@ -609,7 +703,7 @@
           requestEmailReset(email.value.trim()).then(function (r) {
             busy = false; lastVals.email = email.value.trim();
             if (r && r.mailReady === false) setMsg({ ok: false, text: 'E-Mail-Versand ist nicht aktiviert. Bitte nutze den Wiederherstellungs-Code.' });
-            else { emailSent = true; setMsg({ ok: true, text: 'Falls die E-Mail existiert, wurde ein 6-stelliger Code gesendet.' }); }
+            else { emailSent = true; setMsg({ ok: true, text: 'Falls die E-Mail existiert, ist ein 6-stelliger Code unterwegs. Kommt keiner an, nimm deinen Wiederherstellungs-Code.' }); }
           }).catch(function (e) { busy = false; setMsg({ ok: false, text: e.message }); });
         } }, ['Code per E-Mail senden']));
       } else {
@@ -618,8 +712,16 @@
         card.appendChild(ecode); card.appendChild(enpwf.wrap);
         card.appendChild(h('button', { style: primaryBtnCss(busy), onclick: function () {
           if (busy) return; busy = true; setMsg({ ok: true, text: 'Prüfe…' });
-          resetWithEmailCode(email.value.trim(), ecode.value, enpw.value).then(function () {
-            return syncNow({}).then(function () { busy = false; view = 'account'; lastMsg = { ok: true, text: 'Passwort neu gesetzt ✓' }; renderModal(); refreshStatusLine(); });
+          resetWithEmailCode(email.value.trim(), ecode.value, enpw.value).then(function (j) {
+            // Der Server ersetzt beim Zurücksetzen auch den Wiederherstellungs-Code. Früher
+            // wurde der neue hier nie gezeigt — der alte galt nicht mehr, ohne dass man es merkte
+            // (Hydra Zoa 19.12.2026, Q9). Darum wie beim Weg „Mit Code“ anzeigen — zuerst, Sync danach.
+            if (j && j.recoveryCode) { busy = false; codeAnzeigen(j.recoveryCode, 'Neues Passwort gesetzt'); return; }
+            return syncNow({}).then(function () { return null; }, function (f) { return f; }).then(function (f) {
+              busy = false; view = 'account';
+              lastMsg = f ? { ok: false, text: 'Passwort neu gesetzt, aber noch nicht synchronisiert: ' + f.message } : { ok: true, text: 'Passwort neu gesetzt ✓' };
+              renderModal(); refreshStatusLine();
+            });
           }).catch(function (e) { busy = false; setMsg({ ok: false, text: e.message }); });
         } }, ['Passwort zurücksetzen']));
       }
@@ -631,7 +733,10 @@
   var lastVals = {};
 
   // ───── Styles ─────
-  function overlayCss() { return 'position:fixed;inset:0;z-index:100020;background:rgba(10,7,5,.66);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;-webkit-tap-highlight-color:transparent'; }
+  // z-index 100065: über dem Update-Banner (100060). Vorher lag das Banner darüber und fing im
+  // Querformat die Tipps auf „Konto erstellen“ ab — im Code-Fenster auch auf Haken und „Fertig“.
+  // Unter „Was ist neu“ und den Glas-Ebenen (100070+, nehmen keine Tipps an).
+  function overlayCss() { return 'position:fixed;inset:0;z-index:100065;background:rgba(10,7,5,.66);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;-webkit-tap-highlight-color:transparent'; }
   function cardCss() { return 'position:relative;width:100%;max-width:340px;max-height:88vh;overflow:auto;background:rgba(28,21,16,.98);border:1px solid rgba(245,201,107,.28);border-radius:16px;padding:18px;box-shadow:0 24px 64px rgba(0,0,0,.6);font-family:var(--font-ui,system-ui,sans-serif)'; }
   function inputCss() { return 'width:100%;box-sizing:border-box;margin-bottom:9px;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:#fff;font-size:13px;font-family:inherit;outline:none'; }
   function primaryBtnCss(b) { return 'width:100%;padding:11px;border-radius:11px;border:none;background:' + (b ? '#444' : 'linear-gradient(135deg,#d97706,#92400e)') + ';color:#fff;cursor:' + (b ? 'default' : 'pointer') + ';font-size:13px;font-weight:800;font-family:inherit'; }
@@ -678,7 +783,7 @@
 
   // ───── Export ─────
   global.BKCloud = {
-    openModal: openModal, closeModal: closeModal,
+    openModal: openModal, closeModal: closeModal, codeUngesichert: codeUngesichert, zumCode: zumCode,
     isLoggedIn: isLoggedIn, getEmail: getEmail, logout: logout,
     wipe: wipe,
     syncNow: syncNow, statusText: statusText, refreshStatusLine: refreshStatusLine,

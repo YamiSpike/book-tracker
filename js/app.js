@@ -3158,7 +3158,11 @@
     btn.className = 'btn-primary';
     btn.style.marginTop = '12px';
     btn.textContent = '🔄 Neu laden';
-    btn.addEventListener('click', function () { location.reload(); });
+    btn.addEventListener('click', function () {
+      // Kein Neuladen über einen ungesicherten Wiederherstellungs-Code hinweg (erscheint nur einmal)
+      if (window.BKCloud && window.BKCloud.zumCode && window.BKCloud.zumCode()) return;
+      location.reload();
+    });
     box.appendChild(btn);
     el.insertBefore(box, el.firstChild);
   }

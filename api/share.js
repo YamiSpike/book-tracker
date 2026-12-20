@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getRedis, verifyToken, pruefeSitzung, readBody, clientIp, rateLimit } from "./_lib.js";
+import { getRedis, verifyToken, pruefeSitzung, readBody, clientIp, rateLimit, txt } from "./_lib.js";
 
 // Sammlung als Read-only-Link teilen.
 //  POST (angemeldet): Snapshot der Bücher speichern → { id }, 30 Tage gültig
@@ -64,13 +64,14 @@ export default async function handler(req, res) {
     // Nicht-Objekte fallen weg, Listenfelder gelten nur als Array.
     const liste = (x) => (Array.isArray(x) ? x : []);
     const safe = books.slice(0, 1000).filter((b) => b && typeof b === "object" && !Array.isArray(b)).map((b) => ({
-      id: String(b.id || "").slice(0, 60),
-      title: String(b.title || "").slice(0, 200),
-      authors: liste(b.authors).slice(0, 4).map((a) => String(a).slice(0, 80)),
-      cover: /^https:\/\//.test(b.cover || "") ? String(b.cover).slice(0, 300) : "",
-      year: String(b.year || "").slice(0, 4),
+      // txt(): ein Objekt mit kaputtem toString brachte String() zum Absturz (Hydra Books 20.12.)
+      id: txt(b.id).slice(0, 60),
+      title: txt(b.title).slice(0, 200),
+      authors: liste(b.authors).slice(0, 4).map((a) => txt(a).slice(0, 80)),
+      cover: /^https:\/\//.test(txt(b.cover)) ? txt(b.cover).slice(0, 300) : "",
+      year: txt(b.year).slice(0, 4),
       pages: Number(b.pages) || 0,
-      categories: liste(b.categories).slice(0, 4).map((c) => String(c).slice(0, 60)),
+      categories: liste(b.categories).slice(0, 4).map((c) => txt(c).slice(0, 60)),
       status: ["read", "reading", "want"].includes(b.status) ? b.status : "read",
       rating: Math.min(5, Math.max(0, Number(b.rating) || 0)),
     }));

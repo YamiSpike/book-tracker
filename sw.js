@@ -6,7 +6,7 @@
    - Eine neue Version kommt AUSSCHLIESSLICH über den Update-Banner: dessen
      Klick lädt mit ?_v=… → Netz erzwungen → Shell erneuert.
    - Cover-Cache (buecher-covers-v1) bleibt eigenständig und überlebt Updates. */
-const CACHE = 'hon-v3-15';
+const CACHE = 'hon-v3-16';
 // Cover-Cache ist EIGENSTÄNDIG versioniert und überlebt App-Updates —
 // sonst wären nach jedem Versions-Bump alle Offline-Cover weg
 const COVER_CACHE = 'buecher-covers-v1';
@@ -61,16 +61,16 @@ async function coverBeschneiden() {
 // sonst würde jeder Deploy still updaten.
 const SHELL = 'buecher-shell';
 // MUSS mit den ?v=-Bustern in index.html übereinstimmen (Versions-Trias!)
-const BUST = '?v=3.15';
+const BUST = '?v=3.16';
 
 // Kosmetische Statik (unkritisch fürs Versions-Pinning) — versionierter Cache
 const PRECACHE = [
   './manifest.json',
-  './icon.svg?v=3.15',
+  './icon.svg?v=3.16',
   './img/fuku.png',
-  './icons/icon-180.png?v=3.15',
-  './icons/icon-192.png?v=3.15',
-  './icons/icon-512.png?v=3.15',
+  './icons/icon-180.png?v=3.16',
+  './icons/icon-192.png?v=3.16',
+  './icons/icon-512.png?v=3.16',
 ];
 
 // App-Code: gehört zur gepinnten Shell-Version → persistenter SHELL-Cache.
@@ -84,6 +84,7 @@ const SHELL_ASSETS = [
   './js/vendor/lz-string.min.js',
   './js/store.js',
   './js/update.js',
+  './js/code-sichern.js',
   './js/cloud.js',
   './js/app.js',
   './js/app-quellen.js',
@@ -94,6 +95,11 @@ const SHELL_ASSETS = [
   './js/whatsnew.js',
 ].map((p) => p + BUST);
 
+// Ist dieser HTML-Text die App-Startseite? Nur sie trägt das Meta hon-shell (index.html).
+// Schutz gegen Schalen-Vergiftung: Früher wurde JEDE Navigation (z. B. /manifest.json?_v=1
+// oder /%61pi/sync?_v=1) unter './' abgelegt und war danach die Startseite, auch offline.
+function istAppSchale(html) { return /<meta name="hon-shell" content="v\d/.test(html || ''); }
+
 self.addEventListener('install', (e) => {
   e.waitUntil(
     (async () => {
@@ -101,13 +107,18 @@ self.addEventListener('install', (e) => {
       await Promise.all(PRECACHE.map((a) => c.add(a).catch(() => null)));
       // Shell + App-Code NUR befüllen wenn LEER (Erstinstallation) — ein
       // SW-Update darf die gepinnte App-Version NICHT still überschreiben
-      // (der Update-Banner entscheidet)
+      // (der Update-Banner entscheidet). Eine Schale ohne hon-shell ist nicht die
+      // App und gilt als leer: so heilt ein vergiftetes Gerät beim nächsten Update.
       try {
         const s = await caches.open(SHELL);
-        if (!(await s.match('./'))) {
-          await Promise.all(
-            ['./'].concat(SHELL_ASSETS).map((a) => s.add(a).catch(() => null))
-          );
+        const alt = await s.match('./');
+        if (!alt || !istAppSchale(await alt.text())) {
+          // Nur eine echte App-Seite ablegen — keine WLAN-Anmeldeseite, die auf '/' mit 200 antwortet
+          const r = await fetch('./').catch(() => null);
+          if (r && r.status === 200 && !r.redirected && istAppSchale(await r.clone().text())) {
+            await s.put('./', r).catch(() => null);
+            await Promise.all(SHELL_ASSETS.map((a) => s.add(a).catch(() => null)));
+          }
         }
       } catch (err) {}
       await self.skipWaiting();
@@ -179,8 +190,10 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // API + externe Dienste: Network only (frische Daten, nie cachen)
-  if (url.pathname.startsWith('/api/')) return;
+  // API + externe Dienste: Network only (frische Daten, nie cachen). Auf dem dekodierten,
+  // klein geschriebenen Pfad: Vercel entschlüsselt /%61pi/ zu /api/, der rohe Vergleich nicht.
+  let pfad = url.pathname; try { pfad = decodeURIComponent(pfad); } catch (err) {}
+  if (pfad.toLowerCase().startsWith('/api/')) return;
 
   // Offline-Cover: Buchcover cache-first in eigenem Cache → Sammlung sieht offline komplett aus
   const coverHosts = ['books.google.com', 'covers.openlibrary.org', 'portal.dnb.de', 's4.anilist.co', 'cdn.myanimelist.net'];
@@ -217,7 +230,11 @@ self.addEventListener('fetch', (e) => {
   // lokalen Speicher (schnell + offline). Eine NEUE Version kommt AUSSCHLIESSLICH
   // über den Update-Banner: dessen Klick lädt mit ?_v=… → Netz erzwungen →
   // Shell erneuert. Kein stilles Selbst-Updaten mehr.
-  if (sameOrigin && (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname === '/')) {
+  // Schale ist NUR die Startseite. Andere Navigationen und .html derselben Herkunft gehen
+  // ans Netz und werden nie zur Schale (Audit 11.12.2026, sw-schale-probe).
+  const istSchale = url.pathname === '/' || url.pathname === '/index.html';
+  if (sameOrigin && !istSchale && (req.mode === 'navigate' || url.pathname.endsWith('.html'))) return;
+  if (sameOrigin && istSchale) {
     e.respondWith(
       (async () => {
         const shell = await caches.open(SHELL);
@@ -234,8 +251,10 @@ self.addEventListener('fetch', (e) => {
           // Cache für eine Navigation zurückgegeben wird („a redirected response
           // was used for a request whose redirect mode is not follow"). Die App
           // startete danach gar nicht mehr, auch online nicht.
-          if (res && res.status === 200 && res.type === 'basic' && !res.redirected) {
-            shell.put('./', res.clone()).catch(() => {});
+          // Dazu nur eine echte App-Seite (Meta hon-shell) — sonst bliebe z. B. eine
+          // WLAN-Anmeldeseite die Startseite, auch offline.
+          if (res && res.status === 200 && res.type === 'basic' && !res.redirected && istAppSchale(await res.clone().text())) {
+            await shell.put('./', res.clone()).catch(() => {});
           }
           return res;
         } catch (err) {

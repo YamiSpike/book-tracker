@@ -4,7 +4,7 @@
    der NUTZER über einen dezenten Banner — ein Loop ist per Konstruktion unmöglich. */
 (function () {
   'use strict';
-  var APP_VERSION = 'v3.15'; // bei jedem Release zusammen mit sw.js-CACHE + BUST (?v=) + version.json bumpen
+  var APP_VERSION = 'v3.16'; // bei jedem Release zusammen mit sw.js-CACHE + BUST (?v=) + version.json bumpen
   window.APP_VERSION = APP_VERSION;   // fuer whatsnew.js — steckt sonst nur in dieser IIFE
 
   // ?_v nach dem Update-Load wieder aus der URL entfernen: bliebe der Parameter
@@ -34,6 +34,11 @@
           + '<button id="bk-upd-x" aria-label="Später" style="background:none;border:none;color:#999;font-size:16px;cursor:pointer;padding:4px;line-height:1;">✕</button>';
         document.body.appendChild(b);
         document.getElementById('bk-upd-go').addEventListener('click', function () {
+          // Neuladen würde einen ungesicherten Wiederherstellungs-Code verwerfen (er erscheint nur
+          // einmal). Das Banner liegt seit v3.16 unter dem Cloud-Fenster (100060 < 100065), ist per
+          // Tastatur aber erreichbar — auch aus der Rückfrage-Ansicht ohne Haken.
+          // Darum der Zustand aus cloud.js; zumCode() führt zurück zum Code (Hydra AniVault 20.12., F2).
+          if (window.BKCloud && window.BKCloud.zumCode && window.BKCloud.zumCode()) return;
           var u = new URL(location.href); u.searchParams.set('_v', Date.now().toString(36));
           location.replace(u.toString());
         });

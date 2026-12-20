@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#171210" />
+<meta name="hon-shell" content="v1" />
 <meta name="description" content="Hon 本 — Deine gelesenen Bücher sammeln, bewerten und passende neue Bücher entdecken. Mit Cloud-Sync über alle Geräte." />
 
 <!--
@@ -37,8 +38,8 @@
 
 <!-- PWA -->
 <link rel="manifest" href="manifest.json" />
-<link rel="icon" type="image/svg+xml" href="icon.svg?v=3.15" />
-<link rel="apple-touch-icon" href="icons/icon-180.png?v=3.15" />
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=3.16" />
+<link rel="apple-touch-icon" href="icons/icon-180.png?v=3.16" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Hon 本 · Bücher Tracker" />
@@ -47,8 +48,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Literata:wght@600;700&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="css/styles.css?v=3.15" />
-<link rel="stylesheet" href="css/glas.css?v=3.15" />
+<link rel="stylesheet" href="css/styles.css?v=3.16" />
+<link rel="stylesheet" href="css/glas.css?v=3.16" />
 </head>
 <body>
 
@@ -397,13 +398,13 @@
         <p class="muted" style="font-weight:700;margin:8px 0 2px;">Statistik</p>
         <p class="muted" style="margin:0;">Gelesene Bücher &amp; Seiten · Ø-Bewertung · Top-Genres &amp; Top-Autor·innen als Balken · Bücher pro Jahr</p>
         <p class="muted" style="font-weight:700;margin:8px 0 2px;">Daten &amp; Sicherheit</p>
-        <p class="muted" style="margin:0;">Cloud-Sync (E-Mail-Konto, geteilt mit Nihongo- &amp; Japan-App) · Multi-Device-Merge ohne Datenverlust · Änderungen anderer Geräte kommen bei offener App von selbst (jede Minute und beim Zurückkehren) · Passwort-Wiederherstellung per Code oder E-Mail · Offline-fähig (PWA) · Updates NUR per Banner-Klick: die App bleibt auf deiner Version, bis DU „Jetzt aktualisieren" tippst (startet dadurch auch schneller &amp; offline-fester) · JSON-Export/-Import · Goodreads-Import &amp; -Export (CSV) · 🔗 Sammlung als schreibgeschützter Link teilbar (30 Tage, ohne Notizen) · 📴 Offline-Cover-Cache (gedeckelt, damit der Browserspeicher nicht überläuft) · 🩺 <b>Fehlermeldung</b>: tritt in der App ein Fehler auf, geht eine anonyme Meldung (Version, Fundstelle im Code) an den Entwickler — ohne Titel, Notizen, Konto oder Suchbegriffe, ohne Klick- und Netzspur</p>
+        <p class="muted" style="margin:0;">Cloud-Sync (E-Mail-Konto, geteilt mit Nihongo- &amp; Japan-App) · Multi-Device-Merge ohne Datenverlust · Änderungen anderer Geräte kommen bei offener App von selbst (jede Minute und beim Zurückkehren) · Passwort-Wiederherstellung per Code oder E-Mail · 🔑 <b>Wiederherstellungs-Code sichern</b>: nach dem Anlegen und nach jedem Zurücksetzen kopieren, als Datei speichern oder teilen, mit Rückfrage, bevor der Code ungesichert verschwindet · Offline-fähig (PWA) · Updates NUR per Banner-Klick: die App bleibt auf deiner Version, bis DU „Jetzt aktualisieren" tippst (startet dadurch auch schneller &amp; offline-fester) · JSON-Export/-Import · Goodreads-Import &amp; -Export (CSV) · 🔗 Sammlung als schreibgeschützter Link teilbar (30 Tage, ohne Notizen) · 📴 Offline-Cover-Cache (gedeckelt, damit der Browserspeicher nicht überläuft) · 🩺 <b>Fehlermeldung</b>: tritt in der App ein Fehler auf, geht eine anonyme Meldung (Version, Fundstelle im Code) an den Entwickler — ohne Titel, Notizen, Konto oder Suchbegriffe, ohne Klick- und Netzspur</p>
         <p class="muted" style="font-weight:700;margin:8px 0 2px;">Design &amp; Bedienung</p>
         <p class="muted" style="margin:0;">Bibliotheks-Design (Dark Academia) · Dunkles &amp; helles Papier-Theme · Kerzenlicht-Glühen im Hero · Gestaffelte Karten-Animationen · Cover-Zoom &amp; Glanz-Effekt · Untere Tab-Leiste (Mobile) · Animationen reduzierbar · Serifen-Typografie (Literata) · 🌗 Auto-Theme nach Systemeinstellung · 🫧 Liquid-Glas (Kopf-, Tab-Leiste, Blätter, Meldungen) mit Spotlight unter Maus/Finger und Blasen beim Eintragen · Schalter „Spotlight und Blasen trotzdem zeigen“ (nur für dieses Gerät)</p>
       </div>
     </details>
     <button id="wn-oeffnen" class="btn-ghost" type="button" style="margin-top:8px;">🆕 Was ist neu</button>
-    <p class="muted" style="font-size:12px;margin-top:8px;">Version v3.15</p>
+    <p class="muted" style="font-size:12px;margin-top:8px;">Version v3.16</p>
   </div>
 </section>
 
@@ -418,24 +419,25 @@
 
 <footer class="appfoot">
   <p>Buchdaten: Google Books · Open Library · Deutsche Nationalbibliothek — Cover © jeweilige Verlage</p>
-  <p style="font-size:9px;margin-top:4px;letter-spacing:.3px;">Hon 本 · Bücher Tracker v3.15</p>
+  <p style="font-size:9px;margin-top:4px;letter-spacing:.3px;">Hon 本 · Bücher Tracker v3.16</p>
 </footer>
 
 <!-- Fehlermeldung (Sentry) zuerst: sonst entgehen ihr Fehler beim Start -->
-<script src="js/vendor/sentry-sdk.js?v=3.15"></script>
-<script src="js/fehlermeldung.js?v=3.15"></script>
-<script src="js/vendor/lz-string.min.js?v=3.15"></script>
-<script src="js/store.js?v=3.15"></script>
-<script src="js/update.js?v=3.15"></script>
-<script src="js/cloud.js?v=3.15"></script>
-<script src="js/glas-licht.js?v=3.15"></script>
-<script src="js/app.js?v=3.15"></script>
-<script src="js/app-quellen.js?v=3.15"></script>
-<script src="js/app-statistik.js?v=3.15"></script>
-<script src="js/app-erfolge.js?v=3.15"></script>
-<script src="js/app-jahr.js?v=3.15"></script>
-<script src="js/mascot.js?v=3.15"></script>
+<script src="js/vendor/sentry-sdk.js?v=3.16"></script>
+<script src="js/fehlermeldung.js?v=3.16"></script>
+<script src="js/vendor/lz-string.min.js?v=3.16"></script>
+<script src="js/store.js?v=3.16"></script>
+<script src="js/update.js?v=3.16"></script>
+<script src="js/code-sichern.js?v=3.16"></script>
+<script src="js/cloud.js?v=3.16"></script>
+<script src="js/glas-licht.js?v=3.16"></script>
+<script src="js/app.js?v=3.16"></script>
+<script src="js/app-quellen.js?v=3.16"></script>
+<script src="js/app-statistik.js?v=3.16"></script>
+<script src="js/app-erfolge.js?v=3.16"></script>
+<script src="js/app-jahr.js?v=3.16"></script>
+<script src="js/mascot.js?v=3.16"></script>
 <!-- „Was ist neu" -->
-<script defer src="js/whatsnew.js?v=3.15"></script>
+<script defer src="js/whatsnew.js?v=3.16"></script>
 </body>
 </html>

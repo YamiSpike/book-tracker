@@ -75,7 +75,11 @@ export function readBody(req) {
   try { return JSON.parse(req.body || "{}"); } catch { return {}; }
 }
 
-export const norm = (e) => String(e || "").trim().toLowerCase();
+// Nur echter Text: ein Objekt wie {"toString":1} brachte String() zum Absturz (500), ein
+// anderes Objekt würde "[object Object]" (Hydra Books 20.12., wie AniVault)
+export const norm = (e) => (typeof e === "string" ? e.trim().toLowerCase() : "");
+// Freitext aus fremden Körpern: Text oder Zahl, sonst leer
+export const txt = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 // Streng wie nihongo-app und Aeon: Konten liegen im geteilten user:<email>-Bestand, und ein
 // Doppelpunkt bricht die Schlüssel (user:, data:<app>:) — über Books ließ sich sonst ein Konto
 // „nihongo:opfer@x.de" anlegen. Anführungszeichen, Backslash, <>,;()[] verwandelt Upstash beim
@@ -127,7 +131,7 @@ export async function rateLimit(key, max, windowSec) {
 
 // ── Passwort-Wiederherstellung ────────────────────────────────────────────────
 // Codes normalisieren (Groß-/Kleinschreibung + Bindestriche egal)
-export const canon = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+export const canon = (s) => (typeof s === "string" ? s : "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 // Wiederherstellungs-Code (ohne mehrdeutige Zeichen O/0/I/1), Anzeige in 4er-Gruppen
 const RC_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 // crypto.randomInt statt Math.random: Reset-/Recovery-Codes müssen unvorhersagbar sein.
@@ -149,6 +153,8 @@ export async function sendMail(to, subject, html) {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({ from, to, subject, html }),
+      // Hängt Resend, wartete die Funktion sonst bis zu ihrer Grenze (Hydra AniVault 20.12., H7)
+      signal: AbortSignal.timeout(8000),
     });
     console.log(`[mail] resend status=${r.status} to=${maskEmail(to)}`);
     return r.ok;
