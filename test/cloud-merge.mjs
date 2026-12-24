@@ -40,7 +40,7 @@ function umgebung() {
     localStorage, document: doc, HonStore: store,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval,
     Promise, JSON, Date, Math, Set, Map, Object, Array, String, Number, console,
-    fetch: null
+    fetch: null, addEventListener() {}
   };
   ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -328,10 +328,58 @@ console.log('');
 console.log('-- Loesch-Marker aus der Cloud -------------------------');
 {
   const { env, cl } = await client();
+  // Wer loescht, leert die Cloud: Dort liegen nur Marker und leere Liste. Dieses Geraet hat schon einmal abgeglichen.
   env.store.setRaw(JSON.stringify([buch('alt', 'Sollte weg')]));
-  mock.db.set(KEY, { typ: 'hash', val: { bk_wipe: String(Date.now() + 5000), bk_books: JSON.stringify([buch('alt', 'Sollte weg')]) } });
+  env.localStorage.setItem('bk_cloud_lastsync', String(Date.now() - 1000));
+  mock.db.set(KEY, { typ: 'hash', val: { bk_wipe: String(Date.now() + 5000), bk_books: '[]' } });
   await cl.syncNow({});
   pruefe('Wipe von anderem Geraet loescht auch hier', JSON.parse(env.store.getRaw()).length === 0, env.store.getRaw().slice(0, 60));
+}
+// Bis v3.16 leerte jedes neu angemeldete Geraet die Cloud, wenn in dem Konto JEMALS „Alles loeschen" benutzt
+// worden war (Hydra 24.12.2026, kritisch): Der alte Marker galt als neu, der heutige Stand wurde verworfen.
+{
+  const { env, cl } = await client();
+  mock.db.set(KEY, { typ: 'hash', val: { bk_wipe: String(Date.now() - 90 * 864e5), bk_books: JSON.stringify([buch('n1', 'Nach dem Neuanfang'), buch('n2', 'Aus altem Backup importiert')]) } });
+  await cl.syncNow({});
+  const cloud = mock.db.get(KEY).val, inCloud = JSON.stringify(cloud);
+  pruefe('neues Geraet holt die Sammlung trotz altem Loesch-Marker', JSON.parse(env.store.getRaw()).length === 2, env.store.getRaw().slice(0, 60));
+  await cl.syncNow({});
+  pruefe('und leert dabei nicht die Cloud', JSON.parse(env.store.getRaw()).length === 2 && !/"bk_books(_lz)?":"\[\]"/.test(inCloud), inCloud.slice(0, 90));
+}
+// Ein Upload war beim Loeschen noch unterwegs und kam danach an: bk_stand verraet, dass er die Loeschung nicht kennt.
+{
+  const { env, cl } = await client(), T = Date.now() - 1000;
+  env.localStorage.setItem('bk_wipe', String(T)); env.localStorage.setItem('bk_wipe_acct', 'clara@example.com');
+  mock.db.set(KEY, { typ: 'hash', val: { bk_wipe: String(T), bk_stand: '0', bk_books: JSON.stringify([buch('alt', 'Vor dem Loeschen'), { ...buch('neu', 'Danach eingetragen'), updatedAt: T + 5 }]) } });
+  await cl.syncNow({}); const v = mock.db.get(KEY).val;
+  pruefe('verspaeteter Upload bringt Geloeschtes nicht zurueck, Neues bleibt', JSON.parse(env.store.getRaw()).map((b) => b.id).join() === 'neu', env.store.getRaw().slice(0, 80));
+  pruefe('und die Cloud wird berichtigt', String(v.bk_stand) === String(T), String(v.bk_stand));
+}
+// Der Marker aus Konto A wanderte mit hoch in Konto B; ab dem zweiten Abgleich war B leer.
+{
+  const { env, cl } = await client();
+  env.localStorage.setItem('bk_wipe', String(Date.now()));
+  env.localStorage.setItem('bk_wipe_acct', 'jemand.anderes@example.com');
+  mock.db.set(KEY, { typ: 'hash', val: { bk_books: JSON.stringify([buch('b1', 'Konto B')]) } });
+  await cl.syncNow({}); await cl.syncNow({}); await cl.syncNow({});
+  pruefe('Loesch-Marker eines anderen Kontos geht nicht in die Cloud', !('bk_wipe' in mock.db.get(KEY).val), JSON.stringify(mock.db.get(KEY).val).slice(0, 90));
+  pruefe('mehrere Abgleiche spaeter ist die Sammlung noch da', JSON.parse(env.store.getRaw()).length === 1, env.store.getRaw().slice(0, 60));
+}
+// Eine beendete Lese-Session kam mit dem naechsten Abgleich zurueck und wurde erneut gezaehlt.
+{
+  const { env, cl } = await client();
+  mock.db.set(KEY, { typ: 'hash', val: { bk_books: '[]' } });   // sonst wirkt der Marker aus dem Test davor
+  env.localStorage.setItem('bk_active_session', JSON.stringify({ start: 1 })); await cl.syncNow({});
+  env.localStorage.removeItem('bk_active_session'); await cl.syncNow({});
+  pruefe('beendete Lese-Session kommt nicht aus der Cloud zurueck', env.localStorage.getItem('bk_active_session') === null, String(env.localStorage.getItem('bk_active_session')));
+}
+// Ein anderes Geraet hat die Cloud ueberschrieben: Das hiesige Buch muss von selbst wieder hinein.
+{
+  const { env, cl } = await client();
+  env.store.setRaw(JSON.stringify([buch('a', 'A'), buch('x', 'X')])); await cl.syncNow({});
+  mock.db.get(KEY).val.bk_books_lz === undefined ? mock.db.get(KEY).val.bk_books = JSON.stringify([buch('a', 'A')]) : mock.db.get(KEY).val.bk_books_lz = 'lz:' + env.ctx.LZString.compressToUTF16(JSON.stringify([buch('a', 'A')]));
+  await cl.syncNow({}); const v = mock.db.get(KEY).val, da = v.bk_books_lz ? env.ctx.LZString.decompressFromUTF16(v.bk_books_lz.slice(3)) : v.bk_books;
+  pruefe('ueberschriebenes Buch wird beim naechsten Abgleich nachgeladen', /"x"/.test(da), String(da).slice(0, 80));
 }
 
 mock.close();

@@ -228,8 +228,11 @@ console.log('-- Umgeleitete Antwort nicht als Shell einbrennen ------');
   // Eine gefolgte Weiterleitung liefert status 200 mit redirected=true. Wird die
   // spaeter aus dem Cache fuer eine Navigation zurueckgegeben, lehnt der Browser
   // sie ab — die App startet dann gar nicht mehr, auch online nicht.
+  // Seit v3.16 liest der Worker den Inhalt und nimmt nur echte Hon-Seiten (Kennzeichen hon-shell)
+  const HON = '<meta name="hon-shell" content="v3">';
+  const seite = (redirected, html) => async () => ({ url: 'https://hon.test/', ok: true, status: 200, type: 'basic', redirected, clone: () => ({ text: async () => html }) });
   const { hoerer, cacheStorage, ctx } = ladeSW();
-  ctx.fetch = async () => ({ url: 'https://hon.test/', ok: true, status: 200, type: 'basic', redirected: true, clone: () => ({}) });
+  ctx.fetch = seite(true, HON);
   await hole(hoerer, 'https://hon.test/');
   const shell = cacheStorage._roh.get('buecher-shell');
   pruefe('umgeleitete Antwort landet NICHT im Shell-Cache',
@@ -237,10 +240,16 @@ console.log('-- Umgeleitete Antwort nicht als Shell einbrennen ------');
 
   // Die saubere Antwort dagegen schon
   const zweit = ladeSW();
-  zweit.ctx.fetch = async () => ({ url: 'https://hon.test/', ok: true, status: 200, type: 'basic', redirected: false, clone: () => ({}) });
+  zweit.ctx.fetch = seite(false, HON);
   await hole(zweit.hoerer, 'https://hon.test/');
   pruefe('direkte Antwort wird eingebrannt',
     zweit.cacheStorage._roh.get('buecher-shell').size > 0);
+
+  const dritt = ladeSW();
+  dritt.ctx.fetch = seite(false, '<h1>WLAN-Anmeldung</h1>');
+  await hole(dritt.hoerer, 'https://hon.test/');
+  const fremd = dritt.cacheStorage._roh.get('buecher-shell');
+  pruefe('fremde Seite (Hotel-WLAN) wird nicht zur Startseite', !fremd || fremd.size === 0);
 }
 
 console.log('');

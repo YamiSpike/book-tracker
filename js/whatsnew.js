@@ -14,6 +14,13 @@
   // { v, titel, punkte: [ [Icon, Überschrift, Erklärung], … ] }
   // v muss exakt dem Präfix von APP_VERSION entsprechen (z. B. "v39").
   var CHANGELOG = [
+    { v: "v3.17", titel: "Deine Sammlung geht nicht mehr verloren", punkte: [
+      ["🪟", "Zwei Fenster, eine Sammlung", "Hast du Hon zweimal offen, etwa als App und im Browser, werden beide Stände zusammengeführt und beide Fenster zeigen dasselbe. Vorher überschrieb ein Fenster das andere. Schließe nach diesem Update einmal alle alten Hon-Fenster."],
+      ["☁️", "Neues Gerät holt alles ab", "Hattest du irgendwann einmal „Alles löschen“ benutzt, konnte das Anmelden auf einem weiteren Gerät die Sammlung in der Cloud leeren. Das passiert nicht mehr."],
+      ["💾", "Sofort gespeichert", "Trägst du ein Buch ein und schließt Hon im selben Moment, ist es beim nächsten Start da. Ist der Speicher deines Geräts voll, sagt Hon das jetzt."],
+      ["⏱️", "Lese-Session bleibt beendet", "Mit Cloud-Konto kam eine beendete Lese-Session zurück und wurde doppelt gezählt. Eine laufende Session gehört jetzt zu dem Gerät, auf dem du sie startest."],
+      ["👀", "Geteilte Sammlungen wirklich nur zum Ansehen", "In der Sammlung einer anderen Person lassen sich keine eigenen Bücher mehr löschen, und fremde Bücher zählen nicht mehr für deine Abzeichen."]
+    ]},
     { v: "v3.16", titel: "Deinen Wiederherstellungs-Code sicher aufheben", punkte: [
       ["🔑", "Code sichern", "Nach dem Anlegen eines Kontos und nach jedem Zurücksetzen kannst du den Code kopieren, als Datei speichern oder teilen. Schließt du das Fenster ohne Sicherung, fragt die App vorher nach — der Code erscheint nur dieses eine Mal."],
       ["✉️", "Neuer Code auch beim Weg per E-Mail", "Setzt du dein Passwort per E-Mail-Code zurück, siehst du jetzt auch den neuen Wiederherstellungs-Code. Vorher galt der alte nicht mehr, ohne dass es angezeigt wurde."]

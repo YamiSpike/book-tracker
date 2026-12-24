@@ -22,8 +22,18 @@
   var BLOCK = new Set([
     TOKEN_KEY, EMAIL_KEY, 'bk_app_version', 'bk_cloud_lastsync', 'bk_search_cache', 'bk_wipe_acct',
     // Gerätewerte: Schalter „Spotlight und Blasen trotzdem zeigen" (seit v3.12) und Testschalter der Fehlermeldung
-    'bk_glas_immer', 'bk_fehler_test'
+    'bk_glas_immer', 'bk_fehler_test',
+    // Mit welchen Konten dieses Gerät schon abgeglichen hat (siehe schonHier)
+    'bk_sync_konten',
+    // Zu jedem Upload berechnet, nie gespeichert (siehe collectData)
+    'bk_stand',
+    // Die laufende Lese-Session gehört zu diesem Gerät. Bis v3.16 lud sie mit hoch: Nach dem Beenden
+    // holte der nächste Abgleich sie zurück, und die Zeit seit dem Start wurde noch einmal gezählt.
+    'bk_active_session'
   ]);
+  // Eine Löschmarke aus Konto A hat in Konto B nichts verloren: Dort hielten sie Bs Geräte für
+  // „gerade überall gelöscht" und leerten die Sammlung.
+  function bleibtHier(k) { return BLOCK.has(k) || (k === 'bk_wipe' && lsGet('bk_wipe_acct') !== (getEmail() || '')); }
   var PREFIX = ['bk_'];
 
   // ───── State ─────
@@ -53,7 +63,7 @@
   // hat sich lokal nichts geaendert, wird gar nichts hochgeladen (die Oberflaeche
   // meldet trotzdem Erfolg), und die remove-Liste kann im neuen Konto Felder
   // loeschen, die nur das alte hatte.
-  function logout() { lsDel(TOKEN_KEY); lsDel(EMAIL_KEY); lastHash = null; lastFields = null; erstSyncOk = false; refreshStatusLine(); }
+  function logout() { lsDel(TOKEN_KEY); lsDel(EMAIL_KEY); lastHash = null; lastFields = null; erstSyncOk = false; lastSyncAt = 0; refreshStatusLine(); }
 
   function fnv(str) {
     var h = 0x811c9dc5;
@@ -73,7 +83,7 @@
     try {
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (!k || BLOCK.has(k)) continue;
+        if (!k || bleibtHier(k)) continue;
         var ok = false;
         for (var p = 0; p < PREFIX.length; p++) { if (k.indexOf(PREFIX[p]) === 0) { ok = true; break; } }
         if (!ok) continue;
@@ -88,6 +98,9 @@
       if (lz != null) out['bk_books_lz'] = lz;
       else out['bk_books'] = raw; // Fallback ohne LZString
     }
+    // Welche Löschung dieser Stand schon kennt. Ist sie älter als bk_wipe in der Cloud, war der Upload
+    // beim Löschen noch unterwegs und kam danach an: Sein Inhalt ist der von vor der Löschung.
+    out['bk_stand'] = String(eigeneMarke());
     return out;
   }
   function booksGetRaw() { return global.HonStore ? global.HonStore.getRaw() : lsGet('bk_books'); }
@@ -106,14 +119,14 @@
   }
 
   // Wertweises Mergen ohne Datenverlust:
-  //  Arrays → Vereinigung (dedupliziert) · Objekte → remote-Basis, lokal gewinnt · sonst lokal behalten
+  //  Arrays → Vereinigung (dedupliziert, Reihenfolge der Cloud, damit alle Geräte denselben Text haben) · Objekte → remote-Basis, lokal gewinnt · sonst lokal behalten
   function mergeValue(lv, rv) {
     var lj, rj;
     try { lj = JSON.parse(lv); } catch (e) { lj = undefined; }
     try { rj = JSON.parse(rv); } catch (e) { rj = undefined; }
     if (Array.isArray(lj) && Array.isArray(rj)) {
       var seen = Object.create(null), out = [];
-      lj.concat(rj).forEach(function (x) { var s = JSON.stringify(x); if (!seen[s]) { seen[s] = 1; out.push(x); } });
+      rj.concat(lj).forEach(function (x) { var s = JSON.stringify(x); if (!seen[s]) { seen[s] = 1; out.push(x); } });
       return JSON.stringify(out);
     }
     if (lj && rj && typeof lj === 'object' && typeof rj === 'object') {
@@ -132,7 +145,10 @@
     rj.concat(lj).forEach(function (b) {
       if (!b || !b.id) return;
       var prev = map[b.id];
-      if (!prev || (b.updatedAt || 0) >= (prev.updatedAt || 0)) map[b.id] = b;
+      var d = prev ? (b.updatedAt || 0) - (prev.updatedAt || 0) : 1;
+      // Gleichstand mit verschiedenem Inhalt: überall dieselbe Seite wählen, sonst schieben zwei
+      // Geräte ihre Fassung abwechselnd hoch
+      if (d > 0 || (d === 0 && JSON.stringify(b) > JSON.stringify(prev))) map[b.id] = b;
     });
     // Gelöschte (Tombstones mit deleted:true) bleiben erhalten, damit Löschungen syncen
     return JSON.stringify(Object.keys(map).map(function (k) { return map[k]; }));
@@ -140,6 +156,21 @@
 
   // Datenschlüssel, die ein „Alles löschen" betreffen
   var DATA_KEYS = ['bk_books', 'bk_sessions', 'bk_achievements', 'bk_active_session'];
+
+  // Nur, was nach dem Zeitpunkt t entstand: Bücher nach updatedAt, Lese-Sessions nach ihrem Ende
+  function nurNachher(raw, t) {
+    try { return JSON.stringify(JSON.parse(raw).filter(function (x) { return x && (x.updatedAt || x.end || x.start || 0) > t; })); } catch (e) { return '[]'; }
+  }
+  // Hat dieses Gerät mit dem angemeldeten Konto schon einmal abgeglichen?
+  function kontenHier() { try { var a = JSON.parse(lsGet('bk_sync_konten')); return Array.isArray(a) ? a : null; } catch (e) { return null; } }
+  function schonHier() {
+    var a = kontenHier();
+    return a ? a.indexOf(fnv(getEmail() || '')) >= 0 : !!lsGet('bk_cloud_lastsync');   // ohne Liste: Gerät kommt von v3.16
+  }
+  function kontoMerken() {
+    var a = kontenHier() || [], h = fnv(getEmail() || '');
+    if (a.indexOf(h) < 0) lsSet('bk_sync_konten', JSON.stringify(a.concat(h).slice(-20)));
+  }
 
   // Wert aus der Cloud als Text. Upstash liefert Hash-Werte JSON-geparst zurück,
   // lokal liegt aber alles als String — hier wieder zusammenführen.
@@ -149,8 +180,16 @@
     try { return JSON.stringify(v); } catch (e) { return null; }
   }
 
+  // Löschmarke dieses Geräts, sofern sie zum angemeldeten Konto gehört
+  function eigeneMarke() {
+    var k = lsGet('bk_wipe_acct');
+    return k && k === getEmail() ? (parseInt(lsGet('bk_wipe') || '0', 10) || 0) : 0;
+  }
+  // Liefert { changed, marke }: marke ist eine neue Löschmarke, die der Aufrufer erst einträgt, wenn die
+  // gelöschten Bücher auch in der Datenbank weg sind. Stirbt die App dazwischen, gilt die Löschung beim
+  // nächsten Start noch als neu — umgekehrt kämen die Bücher überall zurück.
   function mergeApply(remote) {
-    if (!remote || typeof remote !== 'object') return false;
+    if (!remote || typeof remote !== 'object') return { changed: false, marke: 0 };
     var changed = false;
 
     // Lösch-Marker: Wurde die Sammlung auf EINEM Gerät gelöscht, gilt das überall.
@@ -160,29 +199,29 @@
     // Löschung in Konto A beim Anmelden in Konto B dessen Cloud-Sammlung verwerfen.
     // Marker ohne Kontonotiz stammen aus einer Version vor v3.7 — die wurden damals
     // auch ohne Anmeldung gesetzt und sind deshalb nicht vertrauenswürdig.
-    var lWipeAcct = lsGet('bk_wipe_acct');
-    var lWipe = (lWipeAcct && lWipeAcct === getEmail())
-      ? (parseInt(lsGet('bk_wipe') || '0', 10) || 0)
-      : 0;
-    var skipData = false;
-    if (rWipe > lWipe) {
-      // Auf einem anderen Gerät gelöscht → hier ebenfalls löschen
-      DATA_KEYS.forEach(function (k) { if (k === 'bk_books') booksClear(); else lsDel(k); });
-      lsSet('bk_wipe', String(rWipe));
-      // Kontonotiz mitschreiben, sonst gilt der Marker beim nächsten Abgleich wieder
-      // als fremd (lWipe = 0), der Zweig greift erneut und meldet bei jedem Poll
-      // „Von der Cloud aktualisiert".
-      lsSet('bk_wipe_acct', String(getEmail() || ''));
-      skipData = true;
+    var lWipe = eigeneMarke();
+    var marke = Math.max(rWipe, lWipe), neu = rWipe > lWipe;
+    // Auf einem anderen Gerät gelöscht → hier löschen, was ÄLTER ist als die Löschung.
+    // Hat dieses Gerät mit dem Konto noch nie abgeglichen, betrifft sie seine Bücher nicht.
+    if (neu && schonHier()) {
+      booksSetRaw(nurNachher(booksGetRaw(), marke));
+      DATA_KEYS.forEach(function (k) {
+        if (k === 'bk_books') return;
+        var rest = k === 'bk_sessions' ? nurNachher(lsGet(k), marke) : '[]';
+        if (rest === '[]') lsDel(k); else lsSet(k, rest);
+      });
       changed = true;
-    } else if (lWipe > rWipe) {
-      // Hier gelöscht (evtl. offline/abgemeldet) → alte Cloud-Daten NICHT übernehmen.
-      // Der anschließende Push überschreibt die Cloud mit dem leeren Stand.
-      skipData = true;
     }
+    // Was in der Cloud liegt, wird normalerweise GANZ übernommen: Beim Löschen wurde sie geleert, alles
+    // dort kam später dazu. Bis v3.16 wurde auch das verworfen und der leere Stand hochgeladen — ein
+    // neues Gerät leerte so beim Anmelden die ganze Sammlung.
+    // Ausnahme: Der Stand in der Cloud kennt die jüngste Löschung nicht, weil sie hier offline geschah
+    // oder ein älterer Upload sie überholt hat. Dann zählt nur, was nach ihr eingetragen wurde.
+    // Ohne bk_stand (Upload von v3.16) gilt der Stand als aktuell.
+    var veraltet = (remote['bk_stand'] == null ? rWipe : parseInt(remote['bk_stand'], 10) || 0) < marke;
 
     // Bücher separat behandeln (liegen im Store, evtl. komprimiert als bk_books_lz)
-    if (!skipData) {
+    {
       var remoteBooks = null;
       // alsText(): Upstash parst JSON-fähige Hash-Werte beim Lesen automatisch —
       // der Voll-Blob '[]' kommt als ARRAY zurück, nicht als String. Der lz:-Blob
@@ -203,6 +242,7 @@
           throw new Error('Cloud-Daten konnten nicht entpackt werden. Sync gestoppt, damit nichts überschrieben wird — bitte die App neu laden.');
         }
       } else if (rbk != null) remoteBooks = rbk;
+      if (remoteBooks != null && veraltet) remoteBooks = nurNachher(remoteBooks, marke);
       if (remoteBooks != null) {
         var lvb = booksGetRaw();
         if (lvb == null || lvb === '[]' || lvb === '') { booksSetRaw(remoteBooks); changed = true; }
@@ -214,24 +254,27 @@
     }
 
     Object.keys(remote).forEach(function (k) {
-      if (BLOCK.has(k) || k === 'bk_books' || k === 'bk_books_lz') return;
-      // Nach einem Wipe die Daten aus der Cloud NICHT zurückholen
-      if (skipData && DATA_KEYS.indexOf(k) >= 0) return;
+      if (BLOCK.has(k) || k === 'bk_books' || k === 'bk_books_lz' || k === 'bk_wipe') return;
       var rv = alsText(remote[k]); if (rv == null) return;
+      if (veraltet && DATA_KEYS.indexOf(k) >= 0) {
+        rv = k === 'bk_sessions' ? nurNachher(rv, marke) : '[]';
+        if (rv === '[]') return;
+      }
       var lv = lsGet(k);
       if (lv === null) { if (lsSet(k, rv)) changed = true; return; }
       if (lv === rv) return;
       var m = mergeValue(lv, rv);
       if (m !== lv && lsSet(k, m)) changed = true;
     });
-    return changed;
+    return { changed: changed, marke: neu ? marke : 0 };
   }
 
   // Sammlung überall löschen: Marker setzen und den (leeren) Stand hochschieben — OHNE vorher zu pullen,
   // sonst würden die Cloud-Daten sofort wieder hereingemerged.
   function wipe() {
-    var now = Date.now();
     DATA_KEYS.forEach(function (k) { if (k === 'bk_books') booksClear(); else lsDel(k); });
+    // Jünger als die letzte Marke und als jedes gelöschte Buch, auch wenn die Uhr falsch geht oder ging
+    var now = Math.max(Date.now(), eigeneMarke() + 1, ((global.HonStore && global.HonStore.juengste && global.HonStore.juengste()) || 0) + 1);
     // Der Lösch-Marker existiert AUSSCHLIESSLICH, um die Löschung an die anderen
     // Geräte desselben Kontos weiterzugeben. Ohne Konto gibt es nichts weiterzugeben —
     // und ein gesetzter Marker wäre eine Falle: beim späteren Anmelden gewinnt in
@@ -244,7 +287,7 @@
     // Konto A beim Anmelden in Konto B dessen Cloud-Sammlung verwerfen.
     lsSet('bk_wipe_acct', String(getEmail() || ''));
     lastHash = lightHash();             // Bücher jetzt leer, aber bk_wipe gesetzt
-    return push(collectData());         // redis.set überschreibt den kompletten Datensatz
+    return push(collectData());         // überschreibt den kompletten Datensatz
   }
 
   // ───── Netz ─────
@@ -281,8 +324,10 @@
   var leseFehler = false;
   var LESE_TEXT = 'Cloud-Daten sind hier nicht lesbar — Sync gestoppt. Bitte die App neu laden.';
   function syncPausiert() { return Date.now() < syncPauseBis; }
-  function pruefeAntwort(res) {
-    if (res.status === 401) { logout(); throw new Error('Sitzung abgelaufen — bitte neu anmelden.'); }
+  // t = Token, mit dem gefragt wurde. Hat sich inzwischen ein anderes Fenster neu angemeldet,
+  // gilt die Absage nur dem alten Token — die neue Anmeldung bleibt stehen.
+  function pruefeAntwort(res, t) {
+    if (res.status === 401) { if (getToken() === t) { logout(); if (typeof global.BKCloudHinweis === 'function') global.BKCloudHinweis('☁️ Sitzung abgelaufen. Melde dich bitte neu an, sonst wird nichts mehr abgeglichen.'); } throw new Error('Sitzung abgelaufen — bitte neu anmelden.'); }
     if (res.status === 429) { syncPauseBis = Date.now() + 60000; throw new Error(PAUSE_TEXT); }
     // Alles andere ebenfalls melden statt still false zurückzugeben. Vorher liefen
     // genau die Fehler durch, die bei großen Sammlungen auftreten — 413 „zu groß"
@@ -295,12 +340,25 @@
     return res;
   }
 
+  // Ein Upload ist erst gelungen, wenn UNSER Server es bestätigt. Eine fremde Seite mit Status 200
+  // (Hotel-WLAN) galt bis v3.16 als Erfolg.
+  // marke = bk_wipe beim Absenden. Wurde inzwischen (hier oder im anderen Fenster) alles gelöscht, kam
+  // dieser Upload womöglich NACH dem leeren Stand an und hat ihn überschrieben: noch einmal leeren.
+  function bestaetigt(res, t, marke) {
+    pruefeAntwort(res, t);
+    return res.json().catch(function () { return null; }).then(function (j) {
+      if (!j || j.ok !== true) throw new Error('Cloud-Antwort unlesbar. Später erneut versuchen.');
+      if (lsGet('bk_wipe') === marke || getToken() !== t) return false;
+      return fensterAbgleich().then(function () { return push(collectData()); });
+    });
+  }
+
   function pull() {
     var t = getToken(); if (!t) return Promise.resolve(null);
     if (leseFehler) return Promise.reject(new Error(LESE_TEXT));
     if (syncPausiert()) return Promise.reject(new Error(PAUSE_TEXT));
     return fetch(API + '/sync?app=' + APP, { headers: { Authorization: 'Bearer ' + t } }).then(function (res) {
-      pruefeAntwort(res);
+      pruefeAntwort(res, t);
       // Eine unlesbare Antwort ist KEINE leere Cloud. Früher wurde daraus {} → data null →
       // „Cloud leer" → Voll-Push, der die Cloud-Sammlung überschrieb (Hydra-Chaos 01.12.2026).
       // Nur ein ausdrückliches {"data":null} heißt: für dieses Konto liegt noch nichts.
@@ -317,37 +375,59 @@
     var t = getToken(); if (!t) return Promise.resolve(false);
     if (leseFehler) return Promise.reject(new Error(LESE_TEXT));
     if (syncPausiert()) return Promise.reject(new Error(PAUSE_TEXT));
-    var sent = data || collectData();
+    var sent = data || collectData(), marke = lsGet('bk_wipe');
     return fetch(API + '/sync?app=' + APP, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t },
       body: JSON.stringify({ data: sent })
-    }).then(function (res) {
-      pruefeAntwort(res);
-      if (res.ok) { lastFields = fieldHashes(sent); lastSyncAt = Date.now(); lsSet('bk_cloud_lastsync', String(lastSyncAt)); refreshStatusLine(); }
-      return res.ok;
+    }).then(function (res) { return bestaetigt(res, t, marke); }).then(function (nochmal) {
+      if (nochmal) return true;         // der zweite Upload hat lastFields schon gesetzt
+      lastFields = fieldHashes(sent); lastSyncAt = Date.now(); lsSet('bk_cloud_lastsync', String(lastSyncAt)); refreshStatusLine();
+      return true;
     });
   }
 
   // DELTA-Push: nur geänderte Sammlungen (patch) + entfernte (remove) hochladen.
   // Vor dem ersten erfolgreichen Voll-Push (lastFields==null) wird voll gepusht,
   // damit die Server-Migration + ein vollständiger Ausgangsstand garantiert sind.
-  function pushDelta() {
+  // remote = der eben abgeholte Cloud-Stand. Verglichen wird bei Listen (Bücher, Sessions) mit IHM,
+  // nicht mit dem eigenen letzten Upload: Hat ein anderes Gerät dazwischen überschrieben, fehlte
+  // sonst ein Buch in der Cloud, und dieses Gerät meldete weiter Erfolg. Einstellungen bleiben beim
+  // alten Vergleich — dort gewinnt jedes Gerät für sich, sie wanderten sonst endlos hin und her.
+  function pushDelta(remote) {
     var t = getToken(); if (!t) return Promise.resolve(false);
     if (leseFehler) return Promise.reject(new Error(LESE_TEXT));
     if (syncPausiert()) return Promise.reject(new Error(PAUSE_TEXT));
     var cur = collectData();
-    if (!lastFields) return push(cur);
-    var ch = fieldHashes(cur), patch = {}, remove = [], any = false;
-    Object.keys(cur).forEach(function (k) { if (lastFields[k] !== ch[k]) { patch[k] = cur[k]; any = true; } });
+    if (!lastFields || !remote) return push(cur);
+    var marke = lsGet('bk_wipe'), ch = fieldHashes(cur), patch = {}, remove = [], any = false;
+    Object.keys(cur).forEach(function (k) {
+      var rv = alsText(remote[k]);
+      if (rv == null) delete lastFields[k];
+      else if (k === 'bk_books_lz' || k === 'bk_wipe' || cur[k].charAt(0) === '[') lastFields[k] = fnv(rv);
+    });
+    Object.keys(cur).forEach(function (k) { if (k !== 'bk_stand' && lastFields[k] !== ch[k]) { patch[k] = cur[k]; any = true; } });
+    // Hier gelöscht, dort (aus einem überholenden Upload) noch da
+    DATA_KEYS.forEach(function (k) { if (k !== 'bk_books' && !BLOCK.has(k) && k in remote && !(k in cur)) lastFields[k] = 'weg'; });
+    var daten = remote['bk_stand'] != null && (parseInt(remote['bk_stand'], 10) || 0) < eigeneMarke();
     Object.keys(lastFields).forEach(function (k) { if (!(k in cur)) { remove.push(k); any = true; } });
+    // Sammlung, Sessions, Löschmarke und bk_stand reisen immer ZUSAMMEN. Ginge bk_stand allein hoch,
+    // bescheinigte er einem inzwischen angekommenen alten Bestand eines anderen Geräts, aktuell zu sein.
+    var GRUPPE = ['bk_books_lz', 'bk_books', 'bk_sessions', 'bk_achievements', 'bk_wipe', 'bk_stand'];
+    if (daten || GRUPPE.some(function (k) { return k in patch || remove.indexOf(k) >= 0; })) {
+      any = true;
+      GRUPPE.forEach(function (k) {
+        if (k in cur) patch[k] = cur[k];
+        else if (remove.indexOf(k) < 0) remove.push(k);
+      });
+    }
     if (!any) return Promise.resolve(true); // nichts geändert
     return fetch(API + '/sync?app=' + APP, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t },
       body: JSON.stringify({ patch: patch, remove: remove })
-    }).then(function (res) {
-      pruefeAntwort(res);
-      if (res.ok) { lastFields = ch; lastSyncAt = Date.now(); lsSet('bk_cloud_lastsync', String(lastSyncAt)); refreshStatusLine(); }
-      return res.ok;
+    }).then(function (res) { return bestaetigt(res, t, marke); }).then(function (nochmal) {
+      if (nochmal) return true;
+      lastFields = ch; lastSyncAt = Date.now(); lsSet('bk_cloud_lastsync', String(lastSyncAt)); refreshStatusLine();
+      return true;
     });
   }
 
@@ -359,7 +439,7 @@
       var keys = [];
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (!k || BLOCK.has(k)) continue;
+        if (!k || bleibtHier(k)) continue;
         for (var p = 0; p < PREFIX.length; p++) { if (k.indexOf(PREFIX[p]) === 0) { keys.push(k); break; } }
       }
       keys.sort();
@@ -372,18 +452,45 @@
   // Nie zwei Abgleiche gleichzeitig: Intervall, Sichtbarkeitswechsel und der Knopf
   // „Jetzt synchronisieren" teilen sich einen laufenden Abgleich, statt parallel
   // denselben Stand zu holen und gegeneinander hochzuschieben.
-  var laufenderSync = null;
+  var laufenderSync = null, laufendesKonto = null;
   function syncNow(opts) {
-    if (laufenderSync) return laufenderSync;
+    if (laufenderSync) {
+      if (laufendesKonto === getEmail()) return laufenderSync;
+      // Der laufende gehört noch zum vorigen Konto: abwarten, dann für das neue
+      return laufenderSync.catch(function () {}).then(function () { return syncNow(opts); });
+    }
+    laufendesKonto = getEmail();
     laufenderSync = syncNowEinmal(opts);
     var fertig = function () { laufenderSync = null; };
     laufenderSync.then(fertig, fertig);
     return laufenderSync;
   }
+  // Zu welchem Konto lastFields, lastHash und erstSyncOk gehören. Token und E-Mail liegen im
+  // localStorage, den sich alle Fenster teilen: Meldet sich ein anderes Fenster um, sind diese
+  // drei hier noch vom alten Konto.
+  var syncKonto = null;
+  // Erst holen, was andere Fenster gespeichert haben — sonst lüde dieses hier einen Stand hoch,
+  // dem deren Bücher fehlen, oder brächte dort Gelöschtes zurück.
+  function fensterAbgleich() {
+    if (!global.HonStore || !global.HonStore.abgleichen) return Promise.resolve(true);
+    // Antwortet die Datenbank nie (iOS nach dem Einfrieren), darf der Cloud-Abgleich nicht bis zum
+    // nächsten Neuladen stehen bleiben
+    return new Promise(function (ja, nein) {
+      var uhr = setTimeout(function () { nein(new Error('Der Speicher antwortet nicht. Später erneut versuchen.')); }, 10000);
+      global.HonStore.abgleichen().then(function (ok) { clearTimeout(uhr); ja(ok); }, nein);
+    });
+  }
   function syncNowEinmal(opts) {
     opts = opts || {};
-    return pull().then(function (remote) {
-      var changed = mergeApply(remote);
+    var konto = getEmail(), marke = eigeneMarke(), remote;
+    if (konto !== syncKonto) { lastFields = null; lastHash = null; erstSyncOk = false; lastSyncAt = 0; syncKonto = konto; }
+    return pull().then(function (r) { remote = r; return fensterAbgleich(); }).then(function () {
+      // Antwort für Konto A, inzwischen ist B angemeldet: nichts davon einarbeiten oder hochladen
+      if (getEmail() !== konto) throw new Error('Das Konto wurde in einem anderen Fenster gewechselt. Bitte noch einmal synchronisieren.');
+      // Inzwischen hat ein anderes Fenster alles gelöscht oder eine fremde Löschung eingetragen: Der
+      // Bestand hier kann noch der von vorher sein. Von vorn, dann ist er frisch gelesen.
+      if (eigeneMarke() !== marke) return syncNowEinmal(opts);
+      var erg = mergeApply(remote), changed = erg.changed;
       // Ab hier ist der Cloud-Stand nachweislich gelesen und eingearbeitet — erst
       // jetzt darf gepusht werden. mergeApply wirft bei unlesbaren Daten, dann
       // bleibt die Sperre stehen.
@@ -391,7 +498,6 @@
       // lastHash erst NACH erfolgreichem Push fortschreiben. Vorher stand er schon hier:
       // scheiterte der erste Push (503, 429, Netz), hielt scheduledPush() den Stand für
       // hochgeladen und versuchte es nie wieder (Hydra-Chaos 01.12.2026).
-      var stand = lightHash();
       // pushDelta: beim ersten Mal (lastFields==null) voll (Migration/Baseline),
       // danach nur geänderte Sammlungen → Gesamtdaten dürfen die 4-MB-Blob-Grenze
       // überschreiten, solange jede EINZELNE Sammlung darunter bleibt.
@@ -407,9 +513,21 @@
       if (changed && typeof global.BKCloudOnChange === 'function') {
         try { global.BKCloudOnChange(); } catch (e) {}
       }
-      return pushDelta().then(function (ok) {
-        if (ok) lastHash = stand;
-        return { changed: changed };
+      // Eingearbeitetes erst mit den anderen Fenstern teilen, dann hochladen
+      return (changed ? fensterAbgleich() : Promise.resolve(true)).then(function (ok) {
+        if (getEmail() !== konto) throw new Error('Das Konto wurde in einem anderen Fenster gewechselt. Bitte noch einmal synchronisieren.');
+        if (eigeneMarke() !== marke) return syncNowEinmal(opts);
+        if (erg.marke) {
+          if (ok === false) throw new Error('Der Speicher ist voll oder gesperrt. Die Löschung wird später nachgeholt.');
+          // Kontonotiz mitschreiben, sonst gilt die Marke beim nächsten Abgleich als fremd
+          lsSet('bk_wipe', String(erg.marke)); lsSet('bk_wipe_acct', String(konto || ''));
+        }
+        kontoMerken();
+        var stand = lightHash();
+        return pushDelta(remote).then(function (ok) {
+          if (ok) lastHash = stand;
+          return { changed: changed };
+        });
       });
     });
   }

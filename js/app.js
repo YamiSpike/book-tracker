@@ -42,7 +42,17 @@
     lib().forEach(function (x) { _keySet[bookKey(x)] = 1; });
     return _keySet;
   }
+  // Zeitstempel für eine Änderung: nie älter als der vorhandene. Ging die Uhr des Geräts einmal vor,
+  // verlor sonst jede spätere Änderung beim Abgleich gegen ihren eigenen alten Stand. Und nie älter als
+  // das letzte „Alles löschen" (bk_wipe), sonst gälte das neue Buch als mitgelöscht.
+  function stempel(b) {
+    var marke = 0;
+    try { marke = Number(localStorage.getItem('bk_wipe')) || 0; } catch (e) {}
+    return Math.max(Date.now(), (Number(b && b.updatedAt) || 0) + 1, marke + 1);
+  }
   function saveBooks(list) {
+    // Geteilte Sammlung eines Freundes: nichts davon darf in die eigene
+    if (sharedData) { toast('👀 Nur-Lese-Ansicht — Änderungen sind hier deaktiviert.'); return false; }
     _booksCache = list; _byId = null; _libCache = null; _keySet = null;
     try {
       var str = JSON.stringify(list);
@@ -50,7 +60,7 @@
       else { localStorage.setItem(LS_BOOKS, str); }
       return true;
     } catch (e) {
-      // Speicher voll — Nutzer klar informieren statt still zu scheitern (bei IndexedDB praktisch nie)
+      // Nur ohne HonStore erreichbar; sonst meldet HonStore.beiFehler (unten), was nicht gespeichert wurde
       toast('⚠️ Speicher voll! Bitte Duplikate entfernen (⚙️ Mehr → Duplikate) oder Cloud-Sync nutzen.');
       return false;
     }
@@ -109,12 +119,18 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  var toastTimer = null;
-  function toast(msg) {
+  // Alle Meldungen teilen sich ein Feld. Eine Warnung vor Datenverlust darf dabei nicht untergehen:
+  // Verdrängt sie eine andere Meldung, kommt sie danach zurück.
+  var toastTimer = null, offeneWarnung = '';
+  function toast(msg, ms, istWarnung) {
     var t = $('toast'); if (!t) return;
+    if (istWarnung) offeneWarnung = msg;
     t.textContent = msg; t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.hidden = true; }, 2200);
+    toastTimer = setTimeout(function () {
+      if (offeneWarnung && offeneWarnung !== msg) { toast(offeneWarnung, 9000, true); return; }
+      offeneWarnung = ''; t.hidden = true;
+    }, ms || 2200);
   }
   function starsTxt(r) {
     r = r || 0; var s = '';
@@ -348,10 +364,10 @@
       // Eintrag ohne Titel, und die nächste Suche wirft in bookKey() über
       // b.authors[0] einen TypeError — die Trefferliste bleibt dann leer.
       var basis = vorher.deleted ? Object.assign({}, b, { id: vorher.id }) : vorher;
-      all[idx] = Object.assign({}, basis, statusDates(vorher, st, now), { status: st, deleted: false, updatedAt: now });
+      all[idx] = Object.assign({}, basis, statusDates(vorher, st, now), { status: st, deleted: false, updatedAt: stempel(vorher) });
     } else {
       var st2 = status || 'read';
-      all.push(Object.assign({}, b, statusDates(null, st2, now), { status: st2, rating: 0, note: '', progress: 0, tags: [], quotes: [], addedAt: now, updatedAt: now }));
+      all.push(Object.assign({}, b, statusDates(null, st2, now), { status: st2, rating: 0, note: '', progress: 0, tags: [], quotes: [], addedAt: now, updatedAt: stempel(null) }));
     }
     saveBooks(all);
     refreshAll();
@@ -362,7 +378,7 @@
     var all = loadBooks();
     var idx = all.findIndex(function (x) { return x.id === id; });
     if (idx < 0) return;
-    all[idx] = Object.assign({}, all[idx], patch, { updatedAt: Date.now() });
+    all[idx] = Object.assign({}, all[idx], patch, { updatedAt: stempel(all[idx]) });
     saveBooks(all);
     refreshAll();
   }
@@ -450,7 +466,7 @@
     var books = lib();
     var read = books.filter(function (b) { return b.status === 'read'; });
     var reading = books.filter(function (b) { return b.status === 'reading'; });
-    var pages = read.reduce(function (s, b) { return s + (b.pages || 0); }, 0);
+    var pages = read.reduce(function (s, b) { return s + (Number(b.pages) || 0); }, 0);
     var hero = $('homeHero');
     var hour = new Date().getHours();
     var greet = hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Willkommen zurück' : 'Guten Abend';
@@ -566,8 +582,8 @@
     var tmp = cur[i]; cur[i] = cur[j]; cur[j] = tmp;
     var pos = Object.create(null);
     cur.forEach(function (b, n) { pos[b.id] = n + 1; });
-    var all = loadBooks(), now = Date.now();
-    for (var k = 0; k < all.length; k++) if (pos[all[k].id]) all[k] = Object.assign({}, all[k], { tbrPos: pos[all[k].id], updatedAt: now });
+    var all = loadBooks();
+    for (var k = 0; k < all.length; k++) if (pos[all[k].id]) all[k] = Object.assign({}, all[k], { tbrPos: pos[all[k].id], updatedAt: stempel(all[k]) });
     saveBooks(all);
     renderTbr();
   }
@@ -693,8 +709,8 @@
         var start = tbrList().length;
         var pos = Object.create(null);
         ids.forEach(function (id, i) { pos[id] = start + i + 1; });
-        var all = loadBooks(), now = Date.now();
-        for (var k = 0; k < all.length; k++) if (pos[all[k].id]) all[k] = Object.assign({}, all[k], { tbrPos: pos[all[k].id], updatedAt: now });
+        var all = loadBooks();
+        for (var k = 0; k < all.length; k++) if (pos[all[k].id]) all[k] = Object.assign({}, all[k], { tbrPos: pos[all[k].id], updatedAt: stempel(all[k]) });
         saveBooks(all);
         toast('📋 ' + ids.length + ' Titel in die Liste übernommen ✓');
         refreshAll();
@@ -1061,18 +1077,18 @@
     var idSet = Object.create(null);
     ids.forEach(function (id) { idSet[id] = 1; });
     var cloudActive = false;
-    try { cloudActive = !!localStorage.getItem('bk_cloud_token'); } catch (e) {}
-    var all = loadBooks(), now = Date.now(), n = 0, out = [];
+    // Auch abgemeldet: Hat dieses Gerät je abgeglichen, kämen die Bücher sonst beim nächsten Anmelden zurück
+    try { cloudActive = !!(localStorage.getItem('bk_cloud_token') || localStorage.getItem('bk_cloud_lastsync')); } catch (e) {}
+    var all = loadBooks(), n = 0, out = [];
     for (var i = 0; i < all.length; i++) {
       var b = all[i];
       if (idSet[b.id] && !b.deleted) {
         n++;
-        if (cloudActive) out.push({ id: b.id, deleted: true, updatedAt: now });
+        if (cloudActive) out.push({ id: b.id, deleted: true, updatedAt: stempel(b) });
         // ohne Cloud: Eintrag komplett weglassen
       } else out.push(b);
     }
-    saveBooks(out);
-    return n;
+    return saveBooks(out) ? n : 0;
   }
 
   function openDupModal() {
@@ -1122,7 +1138,8 @@
       });
       var go = m.querySelector('#dupGo');
       if (go) go.addEventListener('click', function () {
-        var gs = mode === 'strict' ? strictGroups : looseGroups;
+        // Frisch bilden: Hat ein anderes Fenster inzwischen ein Exemplar gelöscht, wäre sonst auch das letzte weg
+        var gs = findDuplicateGroups(mode);
         var ids = [];
         gs.forEach(function (g) { g.slice(1).forEach(function (b) { ids.push(b.id); }); });
         var n = deleteBooksByIds(ids);
@@ -1311,10 +1328,10 @@
   }
   // Cover gesammelt anwenden (EIN saveBooks pro Block — nicht pro Buch, sonst O(n²) beim Speichern)
   function applyCovers(coverMap) {
-    var all = loadBooks(), changed = false, now = Date.now();
+    var all = loadBooks(), changed = false;
     for (var i = 0; i < all.length; i++) {
       if (coverMap[all[i].id] && !all[i].cover) {
-        all[i] = Object.assign({}, all[i], { cover: coverMap[all[i].id], updatedAt: now });
+        all[i] = Object.assign({}, all[i], { cover: coverMap[all[i].id], updatedAt: stempel(all[i]) });
         changed = true;
       }
     }
@@ -1322,10 +1339,10 @@
   }
   // Cover in coverMap auf alle passenden Bücher (per id) anwenden — EIN saveBooks am Ende.
   function applyCoverMapAll(coverMap) {
-    var all = loadBooks(), changed = false, now = Date.now();
+    var all = loadBooks(), changed = false;
     for (var i = 0; i < all.length; i++) {
       var url = coverMap[all[i].id];
-      if (url && !all[i].cover) { all[i] = Object.assign({}, all[i], { cover: url, updatedAt: now }); changed = true; }
+      if (url && !all[i].cover) { all[i] = Object.assign({}, all[i], { cover: url, updatedAt: stempel(all[i]) }); changed = true; }
     }
     if (changed) saveBooks(all);
   }
@@ -1429,7 +1446,8 @@
     go.addEventListener('click', function () {
       // Bücher liegen in IndexedDB → über den Store leeren
       if (window.HonStore && window.HonStore.clearBooks) { window.HonStore.clearBooks(); }
-      ['bk_books', 'bk_sessions', 'bk_achievements', 'bk_active_session', 'bk_last_reminder', 'bk_search_cache'].forEach(function (k) {
+      else { try { localStorage.removeItem('bk_books'); } catch (e) {} }
+      ['bk_sessions', 'bk_achievements', 'bk_active_session', 'bk_last_reminder', 'bk_search_cache'].forEach(function (k) {
         try { localStorage.removeItem(k); } catch (e) {}
       });
       invalidateBooks();
@@ -1587,10 +1605,11 @@
   function tsundoku() { return HIntern.tsundoku.apply(null, arguments); }
 
   // ───── Detail-Modal ─────
-  var modalBook = null;
+  var modalBook = null, modalStand = '';
   function openDetail(b) {
     modalBook = b;
     var own = findInLib(b.id);
+    modalStand = own ? JSON.stringify(own) : '';
     var m = $('modal'), inner = $('modalInner');
     var facts = [];
     if (b.kind === 'manga') {
@@ -1761,7 +1780,25 @@
       });
     });
     var na = inner.querySelector('#noteArea');
-    if (na) na.addEventListener('change', function () { patchBook(b.id, { note: na.value }); toast('Notiz gespeichert ✓'); });
+    var notizVorher = (own && own.note) || '';
+    if (na) na.addEventListener('change', function () {
+      var da = findInLib(b.id), neu = na.value;
+      if (!da) { toast('Nicht gespeichert: Dieses Buch wurde an anderer Stelle gelöscht.'); return; }
+      var dort = da.note || '';
+      // Inzwischen woanders geändert: beide Texte behalten statt den anderen zu überschreiben
+      if (dort !== notizVorher && dort !== neu) {
+        neu = !neu ? dort : dort + (notizVorher && neu.indexOf(notizVorher) === 0 ? neu.slice(notizVorher.length) : '\n\n' + neu);
+        na.value = neu;
+      }
+      notizVorher = neu;
+      patchBook(b.id, { note: neu }); toast('Notiz gespeichert ✓');
+    });
+    // Zitat/Tagebuch-Eintrag am INHALT wiederfinden: Die Position stimmt nicht mehr, wenn ein anderes
+    // Fenster inzwischen einen Eintrag gelöscht hat.
+    function ohne(liste, eintrag) {
+      var t = JSON.stringify(eintrag), i = (liste || []).findIndex(function (x) { return JSON.stringify(x) === t; });
+      return i < 0 ? null : liste.slice(0, i).concat(liste.slice(i + 1));
+    }
 
     // v3: Besitz — Standort, Verleih, Preis, Kaufdatum
     var locIn = inner.querySelector('#ownLoc');
@@ -1923,9 +1960,8 @@
     inner.querySelectorAll('.quote-del').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var cur = findInLib(b.id);
-        var qs = (cur && cur.quotes || []).slice();
-        qs.splice(parseInt(btn.dataset.qi, 10), 1);
-        patchBook(b.id, { quotes: qs });
+        var qs = cur && ohne(cur.quotes, own.quotes[parseInt(btn.dataset.qi, 10)]);
+        if (qs) patchBook(b.id, { quotes: qs });
         openDetail(b);
       });
     });
@@ -1957,9 +1993,8 @@
     inner.querySelectorAll('.journal-del').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var cur = findInLib(b.id);
-        var jr = (cur && cur.journal || []).slice();
-        jr.splice(parseInt(btn.dataset.ji, 10), 1);
-        patchBook(b.id, { journal: jr });
+        var jr = cur && ohne(cur.journal, own.journal[parseInt(btn.dataset.ji, 10)]);
+        if (jr) patchBook(b.id, { journal: jr });
         openDetail(b);
       });
     });
@@ -1984,6 +2019,17 @@
           if (own2) patchBook(b.id, { desc: d });
         }).catch(function () {});
     }
+  }
+  // Ein anderes Fenster oder Gerät hat das offene Buch geändert: neu zeichnen — außer hier wird gerade
+  // geschrieben. Dann führt der Speicherweg der Notiz beide Fassungen zusammen.
+  function detailAuffrischen() {
+    if (!modalBook || $('modal').hidden || !modalStand) return;
+    var inner = $('modalInner'), feld = document.activeElement;
+    if (feld && inner.contains(feld) && /^(INPUT|TEXTAREA|SELECT)$/.test(feld.tagName)) return;
+    if (['#quoteInput', '#journalText'].some(function (s) { var el = inner.querySelector(s); return el && el.value.trim(); })) return;
+    var own = findInLib(modalBook.id);
+    if (!own) { closeDetail(); toast('Dieses Buch wurde an anderer Stelle gelöscht.'); return; }
+    if (JSON.stringify(own) !== modalStand) openDetail(own);
   }
   function closeDetail() {
     $('modal').hidden = true;
@@ -2100,10 +2146,11 @@
   function doBulk(action) {
     var ids = selectedIdList();
     if (!ids.length) { toast('Nichts ausgewählt.'); return; }
+    if (sharedData) { toast('👀 Nur-Lese-Ansicht — Änderungen sind hier deaktiviert.'); return; }
     if (action === 'read' || action === 'want') {
-      var all = loadBooks(), now = Date.now(), idset = Object.create(null);
+      var all = loadBooks(), idset = Object.create(null);
       ids.forEach(function (i) { idset[i] = 1; });
-      for (var k = 0; k < all.length; k++) if (idset[all[k].id]) all[k] = Object.assign({}, all[k], { status: action, updatedAt: now });
+      for (var k = 0; k < all.length; k++) if (idset[all[k].id]) all[k] = Object.assign({}, all[k], { status: action, updatedAt: stempel(all[k]) });
       saveBooks(all);
       toast('✓ ' + ids.length + ' Titel auf „' + STATUS_LBL[action] + '" gesetzt');
       exitSelectMode();
@@ -2111,12 +2158,12 @@
       var tag = window.prompt('Tag/Regal für ' + ids.length + ' Titel:');
       if (tag == null) return;
       tag = tag.trim(); if (!tag) return;
-      var all2 = loadBooks(), now2 = Date.now(), idset2 = Object.create(null);
+      var all2 = loadBooks(), idset2 = Object.create(null);
       ids.forEach(function (i) { idset2[i] = 1; });
       for (var k2 = 0; k2 < all2.length; k2++) if (idset2[all2[k2].id]) {
         var tags = (all2[k2].tags || []).slice();
         if (tags.indexOf(tag) < 0) tags.push(tag);
-        all2[k2] = Object.assign({}, all2[k2], { tags: tags, updatedAt: now2 });
+        all2[k2] = Object.assign({}, all2[k2], { tags: tags, updatedAt: stempel(all2[k2]) });
       }
       saveBooks(all2);
       toast('🏷️ „' + tag + '" zu ' + ids.length + ' Titeln hinzugefügt');
@@ -2129,10 +2176,10 @@
         + '\n\nLeer lassen = Standort entfernen', known[0] || 'Regal Wohnzimmer');
       if (loc == null) return;
       loc = loc.trim().slice(0, 60);
-      var all3 = loadBooks(), now3 = Date.now(), idset3 = Object.create(null);
+      var all3 = loadBooks(), idset3 = Object.create(null);
       ids.forEach(function (i) { idset3[i] = 1; });
       for (var k3 = 0; k3 < all3.length; k3++) if (idset3[all3[k3].id]) {
-        all3[k3] = Object.assign({}, all3[k3], { loc: loc, updatedAt: now3 });
+        all3[k3] = Object.assign({}, all3[k3], { loc: loc, updatedAt: stempel(all3[k3]) });
       }
       saveBooks(all3);
       toast(loc ? '📍 „' + loc + '" für ' + ids.length + ' Titel gesetzt' : '📍 Standort bei ' + ids.length + ' Titeln entfernt');
@@ -2141,10 +2188,10 @@
       var pRaw = window.prompt('Preis pro Band für ' + ids.length + ' Titel (in €):\n\nLeer lassen = Preis entfernen', '7,50');
       if (pRaw == null) return;
       var price = parsePrice(pRaw);
-      var all4 = loadBooks(), now4 = Date.now(), idset4 = Object.create(null);
+      var all4 = loadBooks(), idset4 = Object.create(null);
       ids.forEach(function (i) { idset4[i] = 1; });
       for (var k4 = 0; k4 < all4.length; k4++) if (idset4[all4[k4].id]) {
-        all4[k4] = Object.assign({}, all4[k4], { price: price, updatedAt: now4 });
+        all4[k4] = Object.assign({}, all4[k4], { price: price, updatedAt: stempel(all4[k4]) });
       }
       saveBooks(all4);
       toast(price > 0 ? '💰 ' + money(price) + ' × ' + ids.length + ' = ' + money(price * ids.length) : 'Preis entfernt');
@@ -2166,7 +2213,26 @@
     if (currentTab === 'stats') renderStats();
   }
   // Cloud hat Daten geändert → UI aktualisieren (statt Reload)
-  window.BKCloudOnChange = function () { invalidateBooks(); recoBuiltFor = ''; refreshAll(); toast('☁️ Von der Cloud aktualisiert'); };
+  window.BKCloudOnChange = function () { invalidateBooks(); recoBuiltFor = ''; refreshAll(); detailAuffrischen(); toast('☁️ Von der Cloud aktualisiert'); };
+  window.BKCloudHinweis = function (t) { toast(t, 6000); };
+
+  // ── Anschluss andere Fenster (js/store.js, seit v3.17) ──
+  // invalidateBooks() MUSS sofort laufen, auch im verdeckten Fenster: Der nächste saveBooks()
+  // ginge sonst vom alten Array aus und löschte, was das andere Fenster eingetragen hat.
+  // Gezeichnet wird erst, wenn jemand hinsieht.
+  var fremdGeaendert = false;
+  function fremdesZeichnen() {
+    if (!fremdGeaendert || document.visibilityState === 'hidden') return;
+    fremdGeaendert = false; recoBuiltFor = ''; refreshAll(); detailAuffrischen();
+  }
+  if (window.HonStore) {
+    window.HonStore.beiFremd = function () { invalidateBooks(); fremdGeaendert = true; fremdesZeichnen(); };
+    window.HonStore.beiFehler = function () {
+      toast('⚠️ Nicht gespeichert: Der Speicher ist voll oder gesperrt. Lass Hon offen und schaff Platz auf dem Gerät.', 9000, true);
+    };
+  }
+  document.addEventListener('visibilitychange', fremdesZeichnen);
+  // ── Ende Anschluss ──
 
   // ───── Schnittstelle fürs Maskottchen (js/mascot.js) ─────
   function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
@@ -2195,7 +2261,7 @@
     }
     var read = books.filter(function (b) { return b.status === 'read'; });
     if (read.length) {
-      var pages = read.reduce(function (s, b) { return s + (b.pages || 0); }, 0);
+      var pages = read.reduce(function (s, b) { return s + (Number(b.pages) || 0); }, 0);
       pool.push({ text: 'Schon ' + read.length + ' Bücher und ' + pages.toLocaleString('de-DE') + ' Seiten gelesen — stark! 🎉' });
       var best = read.filter(function (b) { return (b.rating || 0) >= 4; });
       if (best.length) pool.push({ text: '„' + pick(best).title + '" fandst du klasse — unter „Für dich" gibt es Ähnliches! ⭐' });
@@ -2229,14 +2295,14 @@
         var arr = Array.isArray(j) ? j : (j.books || []);
         if (!Array.isArray(arr)) throw new Error('Format');
         var all = loadBooks(), added = 0, wieder = 0, aktualisiert = 0;
-        var jetzt = Date.now();
+        var jetzt = stempel(null);
         // ID-Index einmal aufbauen → O(n) statt O(n²) bei großen Backups
         var byId = Object.create(null);
         for (var i = 0; i < all.length; i++) byId[all[i].id] = i;
         arr.forEach(function (b) {
           if (!b || !b.id || !b.title) return;
           var idx = byId[b.id];
-          if (idx === undefined) { byId[b.id] = all.length; all.push(b); added++; return; }
+          if (idx === undefined) { byId[b.id] = all.length; b.updatedAt = Math.max(jetzt, Number(b.updatedAt) || 0); all.push(b); added++; return; }
           var da = all[idx];
           if (da.deleted) {
             // Ein Import ist eine ausdrückliche Ansage: der Nutzer stellt ein Backup
@@ -2250,7 +2316,7 @@
             var neu = {};
             for (var k in b) if (Object.prototype.hasOwnProperty.call(b, k)) neu[k] = b[k];
             delete neu.deleted;
-            neu.updatedAt = jetzt;
+            neu.updatedAt = stempel(da);
             all[idx] = neu;
             wieder++;
           } else if ((b.updatedAt || 0) > (da.updatedAt || 0)) {
@@ -2332,7 +2398,7 @@
             note: '', progress: 0, tags: ['Goodreads-Import'], quotes: [],
             startedAt: status !== 'want' ? (dateRead || now) : 0,
             finishedAt: status === 'read' ? (dateRead || now) : 0,
-            addedAt: dateRead || now, updatedAt: now
+            addedAt: dateRead || now, updatedAt: stempel(null)
           });
           added++;
         });
@@ -2751,7 +2817,8 @@
   // Weiterleitungen, damit jede Aufrufstelle unten unveraendert bleibt.
   // ACH_DEFS liegt jetzt in js/app-erfolge.js (ueber HIntern erreichbar)
   function achStats() { return HIntern.achStats.apply(null, arguments); }
-  function checkAchievements() { return HIntern.checkAchievements.apply(null, arguments); }
+  // In der geteilten Ansicht zählten sonst die Bücher des Freundes für die eigenen Abzeichen
+  function checkAchievements() { if (sharedData) return HIntern.loadAch(); return HIntern.checkAchievements.apply(null, arguments); }
   function loadAch() { return HIntern.loadAch.apply(null, arguments); }
 
   // ───── v1.4: Jahresrueckblick + Jahres-Duell → js/app-jahr.js ─────
@@ -3179,7 +3246,8 @@
     if (fehlend.length) { meldeFehlendeModule(fehlend); return; }
     var ready = (window.HonStore && window.HonStore.ready) ? window.HonStore.ready : Promise.resolve();
     ready.then(init, init);
-    // Vor dem Schließen die Bücher sicher persistieren (falls ein Schreibvorgang noch aussteht)
+    // Vor dem Schließen die Bücher sicher persistieren. flush() schreibt nur, wenn in DIESEM Fenster
+    // etwas aussteht — bis v3.16 schrieb es immer und löschte, was ein anderes Fenster eingetragen hatte.
     window.addEventListener('pagehide', function () { if (window.HonStore) window.HonStore.flush(); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

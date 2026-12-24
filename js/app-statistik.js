@@ -31,7 +31,7 @@
   function renderStats() {
     var books = lib();
     var read = books.filter(function (b) { return b.status === 'read'; });
-    var pages = read.reduce(function (s, b) { return s + (b.pages || 0); }, 0);
+    var pages = read.reduce(function (s, b) { return s + (Number(b.pages) || 0); }, 0);
     var rated = books.filter(function (b) { return b.rating > 0; });
     var avg = rated.length ? (rated.reduce(function (s, b) { return s + b.rating; }, 0) / rated.length).toFixed(1) : '–';
 
@@ -493,7 +493,7 @@
       try { hours[new Date(s.start).getHours()]++; } catch (e) {}
       var b = s.bookId && byId[s.bookId];
       if (!b) return;
-      var readPages = b.status === 'read' ? (b.pages || 0) : (b.progress || 0);
+      var readPages = b.status === 'read' ? (Number(b.pages) || 0) : (b.progress || 0);
       if (!readPages || !minsPerBook[b.id]) return;
       var share = readPages * (mn / minsPerBook[b.id]);
       tot.pages += share;
@@ -516,7 +516,7 @@
   // ── Tsundoku-Bilanz: ungelesener Stapel in Seiten/Zeit/Geld (v3-C) ──
   function tsundoku() {
     var want = lib().filter(function (b) { return b.status === 'want'; });
-    var pages = want.reduce(function (s, b) { return s + (b.pages || 0); }, 0);
+    var pages = want.reduce(function (s, b) { return s + (Number(b.pages) || 0); }, 0);
     var spent = want.reduce(function (s, b) { return s + (b.price > 0 ? b.price : 0); }, 0);
     var pph = paceStats().pagesPerHour;
     // Ohne Timer-Daten: gängiger Schnitt (Manga liest sich deutlich schneller als Prosa)

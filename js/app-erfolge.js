@@ -38,7 +38,7 @@
   function achStats() {
     var books = lib();
     var read = books.filter(function (b) { return b.status === 'read'; });
-    var pages = read.reduce(function (s, b) { return s + (b.pages || 0); }, 0);
+    var pages = read.reduce(function (s, b) { return s + (Number(b.pages) || 0); }, 0);
     var genres = {};
     read.forEach(function (b) { (b.categories || []).forEach(function (c) { genres[c.split('/')[0].trim()] = 1; }); });
     var quotes = books.reduce(function (s, b) { return s + (b.quotes || []).length; }, 0);

@@ -27,7 +27,7 @@
     var read = books.filter(function (b) {
       return readDatesOf(b).some(function (ts) { return new Date(ts).getFullYear() === yr; });
     });
-    var pages = read.reduce(function (s, b) { return s + (b.pages || 0); }, 0);
+    var pages = read.reduce(function (s, b) { return s + (Number(b.pages) || 0); }, 0);
     var rated = read.filter(function (b) { return b.rating > 0; });
     var gen = {};
     read.forEach(function (b) { (b.categories || []).forEach(function (c) { var g = c.split('/')[0].trim(); if (g) gen[g] = (gen[g] || 0) + 1; }); });
@@ -55,7 +55,7 @@
         var d = new Date(ts);
         if (d.getFullYear() !== yr) return;
         var doy = Math.floor((d - new Date(yr, 0, 0)) / 86400000);
-        if (doy >= 0 && doy < 366) arr[doy] += (b.pages || 0);
+        if (doy >= 0 && doy < 366) arr[doy] += (Number(b.pages) || 0);
       });
     });
     var out = [], run = 0;
@@ -152,7 +152,7 @@
     var books = lib(), read = books.filter(function (b) {
       return b.status === 'read' && readDatesOf(b).some(function (ts) { return new Date(ts).getFullYear() === yr; });
     });
-    var pages = read.reduce(function (s, b) { return s + (b.pages || 0); }, 0);
+    var pages = read.reduce(function (s, b) { return s + (Number(b.pages) || 0); }, 0);
     var minutes = loadSessions().filter(function (s) { return new Date(s.start).getFullYear() === yr; })
       .reduce(function (s, x) { return s + x.minutes; }, 0);
     var best = read.slice().sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); })[0];
